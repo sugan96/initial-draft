@@ -50,12 +50,14 @@ It is never the source of truth. If it is wiped, the writer loses the recent lis
 
 - Note: a different origin means different storage. `localhost` during development and the production domain do not share it, and moving the app to a new domain leaves recent lists and drafts behind.
 
-### 5. Static build on Cloudflare Pages
+### 5. Static build on Cloudflare Workers static assets
 
-The app is built with Next.js `output: 'export'` and served by Cloudflare Pages as static files.
+The app is built with Next.js `output: 'export'` and served by a Cloudflare Worker that has static assets and no script. Decision 0009 covers the deployment.
+
+- This was Cloudflare Pages at first. It changed before the first deployment: Cloudflare's docs send new projects to Workers, and Pages gets no new features.
 
 - Why: the build fails on server features (Server Actions, cookies, request-based route handlers, dynamic routes without `generateStaticParams`), so a backend cannot be added by accident.
 - One page, no dynamic routes. The open project is client state; a folder handle has no meaningful URL.
-- Security headers (including the Content-Security-Policy needed once Google Drive OAuth arrives) go in Cloudflare's `_headers` file, because Next's `headers()` config does not work with static export.
+- Security headers (including the Content-Security-Policy needed once Google Drive OAuth arrives) go in the `_headers` file, which Workers static assets read, because Next's `headers()` config does not work with static export.
 - `cacheComponents` and `partialPrefetching` are not used. `cacheComponents` turns on partial prerendering, and the build fails with "PPR cannot be enabled in export mode". Both only help server rendering.
 - No Content-Security-Policy yet. Next's static export uses inline scripts, so a CSP needs script hashes. It is added together with Google Drive OAuth.

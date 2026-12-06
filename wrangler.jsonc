@@ -1,0 +1,10 @@
+// Cloudflare Worker with static assets only, no script (docs/0009-deployment.md).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "write-script",
+  "compatibility_date": "2026-12-06",
+  "assets": {
+    "directory": "./out",
+    "not_found_handling": "404-page"
+  }
+}

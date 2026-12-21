@@ -13,9 +13,13 @@ const MARK_VALUE = "project";
 const ITEM = "id,name,mimeType,md5Checksum,modifiedTime";
 const RETRIES = 3;
 const RATE_LIMITED = new Set(["userRateLimitExceeded", "rateLimitExceeded"]);
+// At most this many requests to Drive in flight at once, per Drive (docs/0010-google-drive.md decision 9).
+const IN_FLIGHT = 4;
+// A read this soon after a listing of its folder uses the listing's metadata (decision 9).
+const FRESH_MS = 3000;
 
-/** How the Drive code reaches Google. `fetch` and `wait` are replaced in tests. */
-export type Drive = { token: Token; fetch?: typeof fetch; wait?: (ms: number) => Promise<void> };
+/** How the Drive code reaches Google. `fetch`, `wait` and `now` are replaced in tests. */
+export type Drive = { token: Token; fetch?: typeof fetch; wait?: (ms: number) => Promise<void>; now?: () => number };
 
 /** The writer's Drive, reached with the app's token source. */
 export const myDrive: Drive = { token: google.token };
@@ -55,6 +59,24 @@ function message(status: number, reason: string | undefined): string {
   return "The request to Google Drive failed.";
 }
 
+const queues = new WeakMap<Drive, { active: number; waiting: (() => void)[] }>();
+
+// Runs `run` when fewer than IN_FLIGHT requests to this Drive are out; the others wait in order.
+async function slot<T>(d: Drive, run: () => Promise<T>): Promise<T> {
+  let q = queues.get(d);
+  if (!q) queues.set(d, (q = { active: 0, waiting: [] }));
+  if (q.active < IN_FLIGHT) q.active++;
+  else await new Promise<void>((r) => q.waiting.push(r));
+  try {
+    return await run();
+  } finally {
+    // Hand the place to the next waiting request, or give it up.
+    const next = q.waiting.shift();
+    if (next) next();
+    else q.active--;
+  }
+}
+
 /**
  * One request with the access token. A 401 gets a new token and is tried once more; a second 401 is SignedOutError.
  * 429, 5xx and 403 for a rate limit are tried again up to 3 times, waiting 1, 2, then 4 seconds plus up to 1 second at random.
@@ -67,7 +89,7 @@ async function call(d: Drive, url: string, init: RequestInit = {}): Promise<Resp
   let renewed = false;
   let retries = 0;
   for (;;) {
-    const res = await get(url, { ...init, headers: { ...(init.headers as Record<string, string>), Authorization: `Bearer ${token}` } });
+    const res = await slot(d, () => get(url, { ...init, headers: { ...(init.headers as Record<string, string>), Authorization: `Bearer ${token}` } }));
     if (res.ok) return res;
     const body = (await res.json().catch(() => null)) as { error?: { errors?: { reason?: string }[] } } | null;
     const reason = body?.error?.errors?.[0]?.reason;
@@ -128,6 +150,8 @@ export class DriveFolder implements Project {
   readonly #ids = new Map<string, Promise<string | null>>();
   // Folder path to the last listing of the files and folders in it, oldest first.
   readonly #items = new Map<string, Item[]>();
+  // Folder path to when it was last listed, from `now`.
+  readonly #listed = new Map<string, number>();
 
   constructor(d: Drive, id: string, name: string) {
     this.#d = d;
@@ -142,8 +166,13 @@ export class DriveFolder implements Project {
     const f = await makeFolder(d, { name, appProperties: { [MARK_KEY]: MARK_VALUE } });
     const p = new DriveFolder(d, f.id, f.name);
     p.#items.set("", []);
+    p.#listed.set("", p.#now());
     await Promise.all([p.#folder("scripts", true), p.#folder("characters", true)]);
     return p;
+  }
+
+  #now(): number {
+    return (this.#d.now ?? Date.now)();
   }
 
   /** Adds the project to the recent list, or moves it to the top. */
@@ -174,7 +203,9 @@ export class DriveFolder implements Project {
     if (!create) return null;
     const made = await makeFolder(this.#d, { name, parents: [parent] });
     this.#items.get(parentPath)?.push(made);
+    // A folder just made is known to be empty.
     this.#items.set(path, []);
+    this.#listed.set(path, this.#now());
     return made.id;
   }
 
@@ -182,18 +213,25 @@ export class DriveFolder implements Project {
   async #children(path: string, id: string): Promise<Item[]> {
     const items = await listAll<Item>(this.#d, `${quote(id)} in parents and trashed = false`, ITEM);
     this.#items.set(path, items);
+    this.#listed.set(path, this.#now());
     return items;
   }
 
   /**
    * The file's current metadata. A file known from an earlier listing is checked with one files.get; one that was
    * trashed, renamed, moved or deleted since then, or is not known, is looked up in a new listing of its folder.
+   * `recent`: a listing of the folder from the last FRESH_MS is taken as current, with no files.get and no new listing.
+   * Reads and overwrites pass it: a write with a version always checks it first (decision 1).
    */
-  async #current(path: string): Promise<{ item: Item; folder: string; parent: string }> {
+  async #current(path: string, recent = false): Promise<{ item: Item; folder: string; parent: string }> {
     const [folder, name] = split(path);
     const parent = await this.#folder(folder, false);
     if (parent === null) throw new NotFoundError();
     const known = find(this.#items.get(folder) ?? [], name, false);
+    if (recent && this.#now() - (this.#listed.get(folder) ?? -Infinity) < FRESH_MS) {
+      if (!known) throw new NotFoundError();
+      return { item: known, folder, parent };
+    }
     if (known) {
       try {
         const m = await json<Meta>(this.#d, `${API}/${known.id}?fields=${ITEM},trashed,parents`);
@@ -234,7 +272,7 @@ export class DriveFolder implements Project {
 
   /** The metadata is read before the content, so a change in between shows as a conflict on the next write, never as a lost edit. */
   async read(path: string): Promise<Loaded> {
-    const { item } = await this.#current(path);
+    const { item } = await this.#current(path, true);
     const res = await call(this.#d, `${API}/${item.id}?alt=media`);
     return { text: await res.text(), version: version(item) };
   }
@@ -243,7 +281,7 @@ export class DriveFolder implements Project {
   async write(path: string, text: string, expected: string | null): Promise<string> {
     let item: Item;
     try {
-      item = (await this.#current(path)).item;
+      item = (await this.#current(path, expected === null)).item;
     } catch (e) {
       if (e instanceof NotFoundError && expected === null) return this.#add(path, text);
       throw e;

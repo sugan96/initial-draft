@@ -120,8 +120,10 @@ function setup(opts) {
   const fake = fakeDrive(opts);
   const waits = [];
   let have = fake.token;
-  const d = { fetch: fake.fetch, wait: async (ms) => void waits.push(ms), token: async (rejected) => (rejected === undefined ? have : (have = fake.token)) };
-  return { fake, d, waits };
+  // Each call of `now` is 10 seconds later, so no listing counts as recent unless a test sets `clock.step`.
+  const clock = { t: 0, step: 10_000 };
+  const d = { fetch: fake.fetch, wait: async (ms) => void waits.push(ms), now: () => (clock.t += clock.step), token: async (rejected) => (rejected === undefined ? have : (have = fake.token)) };
+  return { fake, d, waits, clock };
 }
 
 async function project(opts) {
@@ -402,4 +404,47 @@ test("a project from the recent list keeps its key and folder id", async () => {
   const again = driveFromRecent(d, { key: p.key, kind: "drive", name: "Heist", openedAt: 1, ref: p.id });
   assert.equal(again.key, p.key);
   assert.equal((await again.read("project.json")).text, "{}");
+});
+
+test("a read right after a listing of its folder skips files.get; a later read and every write check again", async () => {
+  const s = await project();
+  const { fake, p, clock } = s;
+  await p.write("scripts/Heist.fountain", "text", null);
+  clock.step = 0;
+  fake.calls.length = 0;
+  await p.list("scripts");
+  assert.deepEqual(await p.read("scripts/Heist.fountain"), { text: "text", version: md5("text") });
+  assert.deepEqual(fake.calls, ["list", "download"]);
+  fake.calls.length = 0;
+  await p.write("scripts/Heist.fountain", "new", md5("text"));
+  assert.deepEqual(fake.calls, ["get", "update-media"]);
+  clock.t += 3000;
+  fake.calls.length = 0;
+  await p.read("scripts/Heist.fountain");
+  assert.deepEqual(fake.calls, ["get", "download"]);
+});
+
+test("at most 4 requests are in flight at once", async () => {
+  const { fake, d, p } = await project();
+  for (const n of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) await p.create(`scripts/${n}.fountain`, n);
+  let active = 0;
+  let peak = 0;
+  const slow = { ...d, fetch: async (url, init) => {
+    peak = Math.max(peak, ++active);
+    await new Promise((r) => setTimeout(r, 5));
+    active--;
+    return fake.fetch(url, init);
+  } };
+  const cold = new DriveFolder(slow, p.id, "Heist");
+  const files = await cold.list("scripts");
+  const texts = await Promise.all(files.map((f) => cold.read(`scripts/${f.name}`).then((r) => r.text)));
+  assert.deepEqual(texts, ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]);
+  assert.equal(peak, 4);
+});
+
+test("a new project is made with no listing of the folders it just made", async () => {
+  const { fake, d, clock } = setup();
+  clock.step = 0;
+  await createProject("Heist", (name) => newProject(d, name));
+  assert.deepEqual(fake.calls, ["list", "create", "create", "create", "upload", "upload"]);
 });

@@ -5,7 +5,7 @@
 
 ## Context
 
-The app runs fully in the browser with no backend. Writers keep their work in storage they own and control. The app never holds a copy of a script or character file.
+The app runs in the browser. Writers keep their work in storage they own and control. The app never holds a copy of a script or character file. The only server code handles Google sign-in tokens (decision 0010-3); it was added on 2026-12-21, and before that there was no backend.
 
 ## Decisions
 
@@ -14,7 +14,7 @@ The app runs fully in the browser with no backend. Writers keep their work in st
 The writer picks a project folder with `showDirectoryPicker()`. The app reads and writes files in it directly.
 
 - Why: one code path covers every cloud. If the folder is inside Dropbox, iCloud Drive, Google Drive or OneDrive on the writer's computer, the provider's desktop client syncs it. No OAuth, no API keys, no per-provider code.
-- Later: Google Drive through its API with OAuth PKCE in the browser. It reaches the browsers that decision 2 blocks.
+- Google Drive through its API is the second storage. It reaches the browsers that decision 2 blocks. See decision 0010.
 
 ### 2. Desktop Chromium only at launch
 
@@ -52,7 +52,7 @@ It is never the source of truth. If it is wiped, the writer loses the recent lis
 
 ### 5. Static build on Cloudflare Workers static assets
 
-The app is built with Next.js `output: 'export'` and served by a Cloudflare Worker that has static assets and no script. Decision 0009 covers the deployment.
+The app is built with Next.js `output: 'export'` and served by a Cloudflare Worker as static assets. Decision 0009 covers the deployment. The Worker's script answers only `/api/auth/*` (decision 0010-3).
 
 - This was Cloudflare Pages at first. It changed before the first deployment: Cloudflare's docs send new projects to Workers, and Pages gets no new features.
 

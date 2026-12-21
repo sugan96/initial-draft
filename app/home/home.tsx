@@ -3,7 +3,7 @@
 // Home page: recent projects, Google Drive projects, new project, open folder
 // (design: docs/design/home/, docs/0010-google-drive.md decision 7).
 import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ChevronRight, Cloud, CloudOff, FileText, Folder, FolderX, Lock, MoreHorizontal, Monitor, Plus, RotateCw, X } from "lucide-react";
+import { ChevronRight, Cloud, CloudOff, FileText, Folder, FolderX, Lock, MoreHorizontal, Monitor, Plus, RotateCw, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -11,12 +11,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { DriveLogo } from "@/components/drive-logo";
 import { Bar, BusyButton, Hidden, SignInButton, useShown } from "@/components/loading";
-import { createProject, nameError, openProject } from "./project";
-import { accountEmail, DriveFolder, type DriveProjectInfo, listProjects, myDrive, newProject } from "../storage/drive";
+import { createProject, forgetProject, nameError, openProject } from "./project";
+import { accountEmail, DriveFolder, type DriveProjectInfo, ForeignFilesError, listProjects, myDrive, newProject } from "../storage/drive";
 import { google, isConnected, SignedOutError, signIn } from "../storage/google";
 import { fromRecent, type LocalFolder, localSupported, pickFolder } from "../storage/local";
 import { listRecent, removeRecent, type Recent } from "../storage/recent";
-import { AlreadyExistsError } from "../storage/storage";
+import { AlreadyExistsError, NotFoundError } from "../storage/storage";
 import { ProjectScreen } from "../project/screen";
 
 // "signed-out": a Drive project while Google Drive is not connected.
@@ -96,6 +96,7 @@ function Projects({ local }: { local: boolean }) {
   const [driveError, setDriveError] = useState<string | null>(null);
   const [email, setEmail] = useState<string | null>(null); // for "Connected as"; null when Drive did not give it
   const [signInFailed, setSignInFailed] = useState(signInFailedNow);
+  const [deleting, setDeleting] = useState<Opened | null>(null); // the project in the delete dialog
 
   const load = async () => setRows(await loadRows());
 
@@ -221,6 +222,9 @@ function Projects({ local }: { local: boolean }) {
     return openDrive(new DriveFolder(myDrive, r.ref as string, r.name));
   };
   const openListed = (p: DriveProjectInfo) => openDrive(new DriveFolder(myDrive, p.id, p.name));
+  // Not offered for a Drive project while Google Drive is not connected (docs/0011-delete-project.md decision 1).
+  const deleteRow = (r: Row) => (r.kind === "local" ? () => setDeleting(fromRecent(r)) : statusOf(r) === "ready" ? () => setDeleting(new DriveFolder(myDrive, r.ref as string, r.name)) : undefined);
+  const deleteListed = (p: DriveProjectInfo) => setDeleting(new DriveFolder(myDrive, p.id, p.name));
 
   // The same key while it is checked and once it opens, so the skeleton stays and the screen is not made again.
   if (opened) return <ProjectScreen key={opened.project.key} project={opened.project} paper={opened.paper} onClose={() => { setOpened(null); void load(); if (connected) void loadDrive(); }} />;
@@ -251,19 +255,32 @@ function Projects({ local }: { local: boolean }) {
     </>
   );
   const dialog = (
-    <NewProjectDialog
-      open={creating}
-      onOpenChange={setCreating}
-      local={local}
-      connected={!!connected}
-      onCreated={async (folder) => {
-        setCreating(false);
-        await folder.remember();
-        setOpened({ project: folder, paper: "a4" });
-      }}
-    />
+    <>
+      <NewProjectDialog
+        open={creating}
+        onOpenChange={setCreating}
+        local={local}
+        connected={!!connected}
+        onCreated={async (folder) => {
+          setCreating(false);
+          await folder.remember();
+          setOpened({ project: folder, paper: "a4" });
+        }}
+      />
+      {deleting && (
+        <DeleteProjectDialog
+          key={deleting.key}
+          project={deleting}
+          onClose={() => setDeleting(null)}
+          onChanged={() => {
+            void load();
+            if (connected) void loadDrive();
+          }}
+        />
+      )}
+    </>
   );
-  const driveList = { projects: drive, error: driveError, onOpen: openListed, onRetry: loadDrive };
+  const driveList = { projects: drive, error: driveError, onOpen: openListed, onRetry: loadDrive, onDelete: deleteListed };
 
   if (!local) {
     return (
@@ -308,7 +325,7 @@ function Projects({ local }: { local: boolean }) {
               <NewCard onClick={() => setCreating(true)} text={connected ? "On this computer or in Google Drive" : "Create a folder for a new script"} />
             </li>
             {rows.map((r) => (
-              <ProjectCard key={r.key} row={r} status={statusOf(r)} showWhere={showWhere} onOpen={() => openRow(r)} onRemove={() => remove(r.key)} />
+              <ProjectCard key={r.key} row={r} status={statusOf(r)} showWhere={showWhere} onOpen={() => openRow(r)} onRemove={() => remove(r.key)} onDelete={deleteRow(r)} />
             ))}
           </ul>
           {connected !== false ? (
@@ -386,7 +403,7 @@ function PagePreview() {
 const CARD = "relative flex flex-col overflow-hidden rounded-xl border border-[#E8E8E6] bg-white shadow-[0_1px_2px_rgba(16,16,20,0.04),0_4px_12px_rgba(16,16,20,0.04)] hover:border-zinc-300";
 const PILL = "inline-flex items-center gap-1.5 self-start rounded-full border border-amber-200 bg-yellow-50 px-2.5 py-0.5 text-xs font-medium text-yellow-800";
 
-function ProjectCard({ row, status, showWhere, onOpen, onRemove }: { row: Row; status: Status; showWhere: boolean; onOpen: () => void; onRemove: () => void }) {
+function ProjectCard({ row, status, showWhere, onOpen, onRemove, onDelete }: { row: Row; status: Status; showWhere: boolean; onOpen: () => void; onRemove: () => void; onDelete?: () => void }) {
   const drive = row.kind === "drive";
   if (status === "missing") {
     const Gone = drive ? CloudOff : FolderX;
@@ -424,17 +441,25 @@ function ProjectCard({ row, status, showWhere, onOpen, onRemove }: { row: Row; s
           {status === "signed-out" && <span className={PILL}><DriveLogo size={12} />Click to connect Google Drive</span>}
         </div>
       </button>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="icon" aria-label={`More actions for ${row.name}`} className="absolute right-2 top-2 size-8 bg-white/90 text-zinc-600">
-            <MoreHorizontal aria-hidden />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <DropdownMenuItem onSelect={onRemove}>Remove from list</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <ProjectMenu name={row.name} onRemove={onRemove} onDelete={onDelete} className="absolute right-2 top-2 size-8 bg-white/90" />
     </li>
+  );
+}
+
+// The ⋯ menu of a project card or row (docs/0011-delete-project.md decision 1).
+function ProjectMenu({ name, onRemove, onDelete, className }: { name: string; onRemove?: () => void; onDelete?: () => void; className: string }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon" aria-label={`More actions for ${name}`} className={`text-zinc-600 ${className}`}>
+          <MoreHorizontal aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {onRemove && <DropdownMenuItem onSelect={onRemove}>Remove from list</DropdownMenuItem>}
+        {onDelete && <DropdownMenuItem variant="destructive" onSelect={onDelete}><Trash2 aria-hidden />Delete project…</DropdownMenuItem>}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -473,12 +498,12 @@ function HomeSkeleton() {
   );
 }
 
-type DriveListProps = { projects: DriveProjectInfo[] | null; error: string | null; onOpen: (p: DriveProjectInfo) => void; onRetry: () => void };
+type DriveListProps = { projects: DriveProjectInfo[] | null; error: string | null; onOpen: (p: DriveProjectInfo) => void; onRetry: () => void; onDelete: (p: DriveProjectInfo) => void };
 const BOX = "rounded-xl border border-[#E8E8E6] bg-white shadow-[0_1px_2px_rgba(16,16,20,0.04)]";
 
 // The writer's Drive projects as rows, with loading, empty and error states (docs/design/home/drive-list-states.html).
 // `rows`: show the projects as rows at every width; else only on a phone (the caller shows cards above that).
-function DriveList({ projects, error, onOpen, onRetry, rows = false }: DriveListProps & { rows?: boolean }) {
+function DriveList({ projects, error, onOpen, onRetry, onDelete, rows = false }: DriveListProps & { rows?: boolean }) {
   if (error) {
     return (
       <div role="alert" className="flex items-center gap-3 rounded-lg border border-red-200 bg-red-50 py-3 pl-4 pr-3 text-sm text-red-900">
@@ -499,12 +524,13 @@ function DriveList({ projects, error, onOpen, onRetry, rows = false }: DriveList
   return (
     <ul className={`overflow-hidden ${BOX} ${rows ? "" : "sm:hidden"}`}>
       {projects.map((p) => (
-        <li key={p.id} className="border-b border-[#EDEDEB] last:border-b-0">
-          <button type="button" onClick={() => onOpen(p)} className="flex min-h-14 w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left hover:bg-[#FAFAF9]">
+        <li key={p.id} className="flex items-center border-b border-[#EDEDEB] pr-2 last:border-b-0 hover:bg-[#FAFAF9]">
+          <button type="button" onClick={() => onOpen(p)} className="flex min-h-14 min-w-0 flex-1 cursor-pointer items-center gap-3 py-2.5 pl-4 pr-1 text-left">
             {rows && <FileText aria-hidden className="size-4 flex-none text-zinc-500" />}
             <span className={`${SCRIPT_FONT} flex-1 truncate font-bold ${rows ? "text-[15px]" : "text-base"}`}>{p.name}</span>
             <ChevronRight aria-hidden className={`flex-none text-zinc-400 ${rows ? "size-4" : "size-[18px]"}`} />
           </button>
+          <ProjectMenu name={p.name} onDelete={() => onDelete(p)} className={`flex-none ${rows ? "size-8" : "size-10"}`} />
         </li>
       ))}
     </ul>
@@ -532,6 +558,7 @@ function DriveOnly({ banners, email, onNew, onDisconnect, ...list }: DriveListPr
                 <PagePreview />
                 <span className={`${SCRIPT_FONT} px-4 pb-4 pt-3.5 text-base font-bold`}>{p.name}</span>
               </button>
+              <ProjectMenu name={p.name} onDelete={() => list.onDelete(p)} className="absolute right-2 top-2 size-8 bg-white/90" />
             </li>
           ))}
         </ul>
@@ -738,6 +765,120 @@ function NewProjectDialog({ open, onOpenChange, onCreated, local, connected }: {
             <BusyButton type="submit" busy={busy} busyText="Creating…" disabled={!trimmed || !!nameProblem || (toDrive ? !connected : !parent)}>Create project</BusyButton>
           </DialogFooter>
         </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// Delete a project after the writer types its name (docs/0011-delete-project.md, design: docs/design/home/delete-project.html).
+// The dialog stays open until the work is done, then shows the result. `onChanged`: the recent list or the Drive list changed.
+function DeleteProjectDialog({ project, onClose, onChanged }: { project: Opened; onClose: () => void; onChanged: () => void }) {
+  const [typed, setTyped] = useState("");
+  const [phase, setPhase] = useState<"asking" | "deleting" | null>(null); // asking: waiting for the browser's access answer
+  const [waiting, setWaiting] = useState(false); // the access request has not answered after ASK_HINT_MS
+  const [error, setError] = useState<{ text: string; url?: string } | null>(null);
+  const [done, setDone] = useState<{ title: string; text: string } | null>(null);
+  const attempt = useRef(0); // a late answer after Cancel is ignored
+  const { name } = project;
+  const drive = project.kind === "drive";
+
+  const run = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (typed !== name || phase) return;
+    const mine = ++attempt.current;
+    setError(null);
+    if (!drive) {
+      setPhase("asking");
+      const hint = window.setTimeout(() => mine === attempt.current && setWaiting(true), ASK_HINT_MS);
+      const granted = await project.access().catch(() => false);
+      window.clearTimeout(hint);
+      if (mine !== attempt.current) return;
+      setWaiting(false);
+      if (!granted) {
+        setPhase(null);
+        return setError({ text: `The browser did not give access to ${name}. Nothing was deleted.` });
+      }
+    }
+    setPhase("deleting");
+    try {
+      let text = "You can restore it from there for 30 days.";
+      if (project.kind === "local") {
+        const r = await project.delete();
+        text = r === "removed" ? "The project folder was removed." : r === "others" ? "Other files in the folder were kept." : "The empty folder was kept.";
+      } else {
+        await project.delete();
+      }
+      await forgetProject(project.key);
+      setDone({ title: drive ? `${name} is in your Google Drive trash.` : `${name} was deleted.`, text });
+      onChanged();
+    } catch (err) {
+      const gone = drive && err instanceof NotFoundError;
+      setError({ text: gone ? "This project is not in your Google Drive." : (err as Error).message, url: err instanceof ForeignFilesError ? err.url : undefined });
+      if (gone || err instanceof SignedOutError) onChanged();
+    } finally {
+      setPhase(null);
+    }
+  };
+
+  // Escape, a click outside and Cancel close the dialog, except while files are being deleted.
+  const close = () => {
+    if (phase === "deleting") return;
+    ++attempt.current;
+    onClose();
+  };
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && close()}>
+      <DialogContent
+        showCloseButton={false}
+        className="sm:max-w-[440px]"
+        // The menu item that opened the dialog is gone, so focus goes back to the project's ⋯ button, when it is still there.
+        onCloseAutoFocus={(e) => {
+          e.preventDefault();
+          document.querySelector<HTMLElement>(`[aria-label="${CSS.escape(`More actions for ${name}`)}"]`)?.focus();
+        }}
+      >
+        {done ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>{done.title}</DialogTitle>
+              <DialogDescription>{done.text}</DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="outline" autoFocus onClick={onClose}>Close</Button>
+            </DialogFooter>
+          </>
+        ) : (
+          <form onSubmit={run} className="flex flex-col gap-5">
+            <DialogHeader>
+              <DialogTitle>Delete {name}?</DialogTitle>
+              <DialogDescription>
+                {drive
+                  ? "The project folder moves to your Google Drive trash. You can restore it from there for 30 days."
+                  : "The scripts and character sheets in this project are deleted for good. There is no trash and no undo. Other files in the folder are kept."}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="dp-name">Type <span className={`${SCRIPT_FONT} font-bold`}>{name}</span> to confirm</Label>
+              <Input id="dp-name" className={`h-9 ${SCRIPT_FONT}`} value={typed} onChange={(e) => setTyped(e.target.value)} autoFocus autoComplete="off" spellCheck={false} readOnly={phase === "deleting"} />
+            </div>
+            {waiting && <p role="status" className="text-[13px] leading-5 text-zinc-600">Waiting for the browser to ask for access. If no dialog shows, open the project once to give access, then try again.</p>}
+            {error && (
+              <div role="alert" className="flex flex-col items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-[13px] leading-5 text-red-900">
+                {error.text}
+                {error.url && (
+                  <a href={error.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 font-medium text-zinc-900 underline underline-offset-2">
+                    <DriveLogo size={14} />Open in Google Drive
+                  </a>
+                )}
+              </div>
+            )}
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={phase === "deleting"} onClick={close}>Cancel</Button>
+              <BusyButton type="submit" variant="destructive" busy={phase !== null} busyText="Deleting…" disabled={typed !== name}>Delete</BusyButton>
+            </DialogFooter>
+          </form>
+        )}
       </DialogContent>
     </Dialog>
   );

@@ -10,3 +10,7 @@
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Referrer-Policy: no-referrer
+
+# The staging site only (docs/0009-deployment.md decision 4). Cloudflare matches this rule on the request's host.
+https://dev.theinitialdraft.com/*
+  X-Robots-Tag: noindex

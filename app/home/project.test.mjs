@@ -50,12 +50,17 @@ test("createProject writes the project layout and opens cleanly", async () => {
 
 test("projectError rejects folders that are not projects", async () => {
   const p = project();
-  assert.match(await projectError(p), /no project.json/);
+  assert.equal(await projectError(p), "Not a project folder.");
   const write = (t) => p.write("project.json", t, null);
   await write("{oops");
-  assert.match(await projectError(p), /not valid JSON/);
+  assert.equal(await projectError(p), "The project settings are damaged and cannot be read.");
   await write('{"version":2}');
   assert.match(await projectError(p), /newer version/);
   await write("{}");
-  assert.match(await projectError(p), /no valid version/);
+  assert.equal(await projectError(p), "The project settings are damaged and cannot be read.");
+  // No message names a file.
+  for (const t of ["{oops", "{}", '{"version":2}']) {
+    await write(t);
+    assert.doesNotMatch(await projectError(p), /\.\w+\b/);
+  }
 });

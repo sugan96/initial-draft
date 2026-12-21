@@ -49,16 +49,18 @@ export async function projectError(p: Project): Promise<string | null> {
   try {
     text = (await p.read("project.json")).text;
   } catch (e) {
-    if (e instanceof NotFoundError) return "Not a project folder. It has no project.json.";
+    if (e instanceof NotFoundError) return "Not a project folder.";
     throw e;
   }
+  // User-facing text names no file (docs/0010-google-drive.md decision 7).
+  const damaged = "The project settings are damaged and cannot be read.";
   let version: unknown;
   try {
     version = (JSON.parse(text) as { version?: unknown }).version;
   } catch {
-    return "project.json is not valid JSON.";
+    return damaged;
   }
-  if (!Number.isInteger(version) || (version as number) < 1) return "project.json has no valid version.";
+  if (!Number.isInteger(version) || (version as number) < 1) return damaged;
   if ((version as number) > FORMAT_VERSION) return "Made by a newer version of the app. Reload to update.";
   return null;
 }

@@ -41,7 +41,7 @@ The project screen and the home screen stop calling `FileSystemDirectoryHandle` 
 Decision 0002 had no backend. This decision adds one, as small as it can be.
 
 - Why: without a server Google gives a token that lasts about an hour, and a new one needs a click from the writer every time. The writer chose no hourly click over no backend (2026-12-21).
-- The Worker that serves the static files (decision 0009) gets a script. It answers only `/api/auth/*`. Every other URL is served from the static files and does not run the script.
+- The Worker that serves the static files (decision 0009) gets a script. It answers only `/api/auth/*`. Every other URL is served from the static files and does not run the script, except a request for a missing file that is not a page navigation: Cloudflare runs the script for it, and the script hands it back to the static files for the 404 page (decision 0009-1).
 - `GET /api/auth/start` sends the browser to Google: authorization code flow with PKCE, `access_type=offline`, scope `drive.file`. It is a full page redirect, not a popup, so it works on iPhone and needs no Google script on the page.
 - `GET /api/auth/callback` checks `state`, swaps the code for tokens with the client secret, puts the refresh token in a cookie, and sends the browser back to the app.
 - `POST /api/auth/token` reads the cookie, asks Google for a new access token and returns it. The page keeps the access token in memory only, and asks again shortly before it runs out.
@@ -61,7 +61,7 @@ Decision 0002 had no backend. This decision adds one, as small as it can be.
 ### 5. Cost stays at zero
 
 - Drive API: Standard Tier, no charge. No billing account is linked to the Google Cloud project, so nothing can be billed.
-- Worker script: runs only for `/api/auth/*`, about one request per writer per hour. The Cloudflare free plan allows 100,000 per day. Over the limit the requests fail; they are not billed.
+- Worker script: runs for `/api/auth/*`, about one request per writer per hour, and for the rare request for a missing file that is not a page navigation. The Cloudflare free plan allows 100,000 per day. Over the limit the requests fail; they are not billed.
 - Static files stay free and unmetered (decision 0009).
 - Secrets: `GOOGLE_CLIENT_SECRET` and `COOKIE_KEY` are GitHub repository secrets, and the deploy workflow sets them on the Worker. `GOOGLE_CLIENT_ID` is public and lives in `wrangler.jsonc`.
 

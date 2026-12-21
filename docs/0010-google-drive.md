@@ -56,7 +56,7 @@ Decision 0002 had no backend. This decision adds one, as small as it can be.
 ### 4. The refresh token lives in an encrypted cookie, and the server stores nothing
 
 - The cookie value is the refresh token encrypted with AES-256-GCM. The key is a Worker secret.
-- The cookie is `__Host-` prefixed, `HttpOnly`, `Secure` and `SameSite=Strict`. Page scripts cannot read it, and another site under `sugan.xyz` cannot set or replace it.
+- The cookie is `__Host-` prefixed, `HttpOnly`, `Secure` and `SameSite=Strict`. Page scripts cannot read it, and another host under the same domain, such as the staging site, cannot set or replace it.
 - Why not a database or KV: nothing to leak at rest, nothing to clean up, nothing that can pass a free limit. The server can use a writer's access only while their browser sends the cookie.
 - `POST` endpoints accept only requests from the app's own origin (`Origin` and `Sec-Fetch-Site` are checked) and answer with `Cache-Control: no-store`.
 - The `state` and the PKCE verifier for one sign-in are kept in a second short-lived cookie, `SameSite=Lax`, because Google's redirect back is a cross-site navigation.
@@ -72,7 +72,8 @@ Decision 0002 had no backend. This decision adds one, as small as it can be.
 - Drive API: Standard Tier, no charge. No billing account is linked to the Google Cloud project, so nothing can be billed.
 - Worker script: runs for `/api/auth/*`, about one request per writer per hour, and for the rare request for a missing file that is not a page navigation. The Cloudflare free plan allows 100,000 per day. Over the limit the requests fail; they are not billed.
 - Static files stay free and unmetered (decision 0009).
-- Secrets: `GOOGLE_CLIENT_SECRET` and `COOKIE_KEY` are GitHub repository secrets, and the deploy workflow sets them on the Worker. `GOOGLE_CLIENT_ID` is public and lives in `wrangler.jsonc`.
+- Secrets: `GOOGLE_CLIENT_SECRET` and `COOKIE_KEY` are GitHub repository secrets, and the deploy workflow sets them on the Worker. The staging Worker gets `STAGING_COOKIE_KEY` as its cookie key (decision 0009-4). `GOOGLE_CLIENT_ID` is public and lives in `wrangler.jsonc`.
+- The Google client lists three callback URLs: `https://theinitialdraft.com/api/auth/callback`, `https://dev.theinitialdraft.com/api/auth/callback` and `http://localhost:8787/api/auth/callback`.
 
 ### 6. Google "Testing" status first
 
@@ -103,7 +104,7 @@ Design: the `docs/design/home/` and `docs/design/project/` files whose names sta
 
 - `next dev` has no Worker, so sign-in does not work there. The local folder and every screen that does not need Drive work as before.
 - Drive is run locally with `pnpm build` and then `pnpm dev:worker`, which runs `wrangler dev` and serves `out/` and the Worker script on one origin, `http://localhost:8787`. That origin's callback URL is registered in the Google client.
-- `pnpm dev:worker` passes `--infer-origin-from-routes=false`. Without it, `wrangler dev` gives the script the custom domain's host as the request URL, so the callback URL sent to Google would be `http://initial-draft.sugan.xyz/api/auth/callback`, which is not registered.
+- `pnpm dev:worker` passes `--infer-origin-from-routes=false`. Without it, `wrangler dev` gives the script the custom domain's host as the request URL, so the callback URL sent to Google would be `http://theinitialdraft.com/api/auth/callback`, which is not registered.
 - Local secrets are in `.dev.vars`, which git ignores.
 
 ### 9. Loading states

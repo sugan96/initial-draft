@@ -7,7 +7,7 @@ const STORE = "drafts";
 
 function db(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open("write-script-drafts", 1);
+    const req = indexedDB.open("initial-draft-drafts", 1);
     req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: "id", autoIncrement: true });
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);

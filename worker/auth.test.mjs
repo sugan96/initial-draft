@@ -42,6 +42,7 @@ function assertApiHeaders(response) {
   assert.equal(response.headers.get("Cache-Control"), "no-store");
   assert.equal(response.headers.get("X-Content-Type-Options"), "nosniff");
   assert.equal(response.headers.get("Referrer-Policy"), "no-referrer");
+  assert.match(response.headers.get("Content-Security-Policy"), /^default-src 'none'; frame-ancestors 'none'/);
 }
 
 async function stateCookie(state = "the-state", verifier = "the-verifier", expires = Date.now() + 60_000) {

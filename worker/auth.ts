@@ -22,8 +22,10 @@ export const REFRESH_COOKIE = "__Host-drive-refresh";
 const STATE_SECONDS = 600;
 const REFRESH_SECONDS = 400 * 24 * 60 * 60;
 
+// public/_headers does not reach responses from this script, so they carry their own policy.
 const SECURITY_HEADERS: Record<string, string> = {
   "Cache-Control": "no-store",
+  "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
 };

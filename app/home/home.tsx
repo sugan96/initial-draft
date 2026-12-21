@@ -10,6 +10,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { DriveLogo } from "@/components/drive-logo";
+import { GitHubMark } from "@/components/github-mark";
 import { Bar, BusyButton, Hidden, SignInButton, useShown } from "@/components/loading";
 import { createProject, forgetProject, nameError, openProject } from "./project";
 import { accountEmail, DriveFolder, type DriveProjectInfo, ForeignFilesError, listProjects, myDrive, newProject } from "../storage/drive";
@@ -70,9 +71,21 @@ function Header() {
           </div>
           <span className="text-[15px] font-semibold tracking-tight">Initial Draft</span>
         </div>
-        <div className="hidden items-center gap-2 text-[13px] text-zinc-600 sm:flex">
-          <Lock aria-hidden className="size-[15px]" />
-          Files stay in your own storage
+        <div className="flex items-center gap-3">
+          <div className="hidden items-center gap-2 text-[13px] text-zinc-600 sm:flex">
+            <Lock aria-hidden className="size-[15px]" />
+            Files stay in your own storage
+          </div>
+          <a
+            href="https://github.com/sugan96/initial-draft"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Source code on GitHub"
+            title="Source code on GitHub"
+            className="flex size-9 items-center justify-center rounded-md text-zinc-600 hover:bg-accent hover:text-zinc-900 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          >
+            <GitHubMark size={18} />
+          </a>
         </div>
       </div>
     </header>

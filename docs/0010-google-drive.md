@@ -79,7 +79,7 @@ Decision 0002 had no backend. This decision adds one, as small as it can be.
 
 - Only Google accounts added as test users can sign in, up to 100.
 - In this status Google expires a refresh token after 7 days, so a test user signs in again every week.
-- Publishing to everyone is a later step. It needs a privacy policy page, a terms page and a domain check in Google Search Console, all free. A domain change repeats Google's brand check (decision 0009-1 says the domain is temporary).
+- Publishing to everyone is a later step. It needs a privacy policy page, a terms page and a domain check in Google Search Console, all free. A domain change repeats Google's brand check. The app's domain is `theinitialdraft.com` (decision 0009-1).
 
 ### 7. The screens
 

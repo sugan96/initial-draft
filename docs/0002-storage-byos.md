@@ -5,7 +5,7 @@
 
 ## Context
 
-The app runs fully in the browser with no backend. Writers keep their work in storage they own and control. The app never holds a copy of a script or character file.
+The app runs in the browser. Writers keep their work in storage they own and control. The app never holds a copy of a script or character file. The only server code handles Google sign-in tokens (decision 0010-3); it was added on 2026-12-21, and before that there was no backend.
 
 ## Decisions
 
@@ -14,13 +14,13 @@ The app runs fully in the browser with no backend. Writers keep their work in st
 The writer picks a project folder with `showDirectoryPicker()`. The app reads and writes files in it directly.
 
 - Why: one code path covers every cloud. If the folder is inside Dropbox, iCloud Drive, Google Drive or OneDrive on the writer's computer, the provider's desktop client syncs it. No OAuth, no API keys, no per-provider code.
-- Later: Google Drive through its API with OAuth PKCE in the browser. It reaches the browsers that decision 2 blocks.
+- Google Drive through its API is the second storage. It reaches the browsers that have no local folders (decision 2). See decision 0010.
 
-### 2. Desktop Chromium only at launch
+### 2. Local folders in desktop Chromium only
 
-Chrome, Edge, Opera, Vivaldi and Arc on desktop are supported. Other browsers see a message that names the supported browsers.
+Local folders work in Chrome, Edge, Opera, Vivaldi and Arc on desktop. Other browsers use Google Drive (decision 0010-7), and their home screen says "Folders on your computer work in Chrome, Edge, Opera, Vivaldi and Arc on desktop."
 
-Blocked until Google Drive support ships:
+No local folders in:
 
 - Firefox: Mozilla will not implement `showDirectoryPicker`.
 - Safari on Mac, and every browser on iPhone and iPad (they all use WebKit).
@@ -29,7 +29,7 @@ Blocked until Google Drive support ships:
 
 Detection is a feature check (`"showDirectoryPicker" in window`), not a browser name check.
 
-- Why: a fallback based on the Origin Private File System (OPFS) plus zip import and export was considered and rejected. OPFS data lives inside the browser, can be evicted or cleared with site data, and is weaker than real BYOS. Google Drive is the planned route to other browsers. OPFS gives the same directory handle type, so it can still be added later without changing the save code.
+- Why: a fallback based on the Origin Private File System (OPFS) plus zip import and export was considered and rejected. OPFS data lives inside the browser, can be evicted or cleared with site data, and is weaker than real BYOS. Google Drive is the route to other browsers (decision 0010). OPFS gives the same directory handle type, so it can still be added later without changing the save code.
 
 ### 3. Autosave with a conflict check
 
@@ -52,12 +52,30 @@ It is never the source of truth. If it is wiped, the writer loses the recent lis
 
 ### 5. Static build on Cloudflare Workers static assets
 
-The app is built with Next.js `output: 'export'` and served by a Cloudflare Worker that has static assets and no script. Decision 0009 covers the deployment.
+The app is built with Next.js `output: 'export'` and served by a Cloudflare Worker as static assets. Decision 0009 covers the deployment. The Worker's script answers only `/api/auth/*` (decision 0010-3).
 
 - This was Cloudflare Pages at first. It changed before the first deployment: Cloudflare's docs send new projects to Workers, and Pages gets no new features.
 
 - Why: the build fails on server features (Server Actions, cookies, request-based route handlers, dynamic routes without `generateStaticParams`), so a backend cannot be added by accident.
 - One page, no dynamic routes. The open project is client state; a folder handle has no meaningful URL.
-- Security headers (including the Content-Security-Policy needed once Google Drive OAuth arrives) go in the `_headers` file, which Workers static assets read, because Next's `headers()` config does not work with static export.
+- Security headers (including the Content-Security-Policy) go in the `_headers` file, which Workers static assets read, because Next's `headers()` config does not work with static export.
 - `cacheComponents` and `partialPrefetching` are not used. `cacheComponents` turns on partial prerendering, and the build fails with "PPR cannot be enabled in export mode". Both only help server rendering.
-- No Content-Security-Policy yet. Next's static export uses inline scripts, so a CSP needs script hashes. It is added together with Google Drive OAuth.
+- Content-Security-Policy, added with Google Drive OAuth (decision 0010-4). Every page and static file is served with:
+
+  ```
+  default-src 'self'; script-src 'self' <hashes>; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self';
+  connect-src 'self' https://www.googleapis.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'
+  ```
+
+  - `script-src` has no `'unsafe-inline'` and no `'unsafe-eval'`. Next's static export puts inline scripts in each HTML file (the React Server Components payload and the Turbopack chunk list). A nonce is not possible: Next's CSP guide says "Static pages are generated at build time, when no request or response headers exist", so no nonce can be added. So the policy lists the SHA-256 hash of each inline script.
+  - How the hashes are made: `pnpm build` runs `next build`, then `scripts/csp-headers.mjs`. The script reads every HTML file in `out/`, hashes the text of each inline `<script>` as the browser will (UTF-8, CR and CRLF turned into LF), and puts the hashes in place of `SCRIPT_HASHES` in `out/_headers`. The source of the headers stays in `public/_headers`; the script changes nothing else.
+  - The build fails if a page has a script it cannot parse, a script with both `src` and inline text, an inline event handler attribute (`onclick=` and similar), a `javascript:` URL, if `SCRIPT_HASHES` is not in `_headers` exactly once, or if a line is over Cloudflare's 2,000 character limit. After writing, it reads `out/_headers` back and fails if any inline script hash is missing from `script-src`. CI runs `pnpm build` on every pull request, so a broken policy cannot be merged. `pnpm test` covers the script itself.
+  - One policy for all paths, not one per page: the pages share most scripts (10 hashes for 3 HTML files today), the line is about 800 characters, and a 404 answer for any URL is matched by `/*` only, so per-path rules could not give it its own hashes.
+  - `style-src 'unsafe-inline'` is forced by CodeMirror. Its style library (`style-mod`) adds a `<style>` element with generated rules to the document at run time; it uses a constructed style sheet only inside a shadow root. With `style-src 'self'` the browser blocks it ("Applying inline style violates ... style-src 'self'") and the editor loses its layout. Next's default 404 page also has an inline `<style>` and `style=` attributes. React `style={...}` props do not need it, because React sets them through the DOM style object. A style hash cannot be used next to `'unsafe-inline'`: the browser then ignores `'unsafe-inline'`.
+  - `img-src 'self'`: the Google Drive logo is `/google-drive.png`. `font-src 'self'`: `next/font` downloads the Google font at build time and serves it from `/_next/static/media/`. `connect-src`: the app's own `/api/auth/*`, the `/fonts/*.ttf` files for PDF export, and the Drive API (`/drive/v3` and `/upload/drive/v3` are both on `www.googleapis.com`). Sign-in goes to `accounts.google.com` as a page navigation, which `connect-src` does not cover.
+  - No `worker-src` or `blob:`: nothing starts a worker. PDF export saves through a `blob:` link download, which is a navigation, not a fetch.
+  - `next dev` does not read `_headers`, so the policy is enforced only under `wrangler dev` and in production. Development needs `'unsafe-eval'` (Next's CSP guide: "In development, `'unsafe-eval'` is required because React uses `eval`"), so the development server must not get this policy.
+  - Risk: a Next upgrade can change the inline scripts. The hashes are made from the real build output on every build, so this needs no manual change, but test the pages under `wrangler dev` after an upgrade.
+- Other headers on every page and static file: `Strict-Transport-Security: max-age=31536000` (without `includeSubDomains` and without `preload`: the app is on a subdomain of a domain that is used for other things); `Permissions-Policy` that turns off features the app does not use (camera, microphone, geolocation, payment, USB, serial, HID, MIDI, motion sensors, screen capture); `Cross-Origin-Opener-Policy: same-origin` (sign-in is a full-page redirect and the app opens no popups); `X-Content-Type-Options: nosniff`; `X-Frame-Options: DENY`; `Referrer-Policy: no-referrer`. Browsers ignore `Strict-Transport-Security` on `http://localhost`.
+- `_headers` applies to static assets, including the `404.html` answer for a missing URL. Cloudflare's docs: "Custom headers defined in the `_headers` file are not applied to responses generated by your Worker code". The `/api/auth/*` answers therefore set their own headers in `worker/auth.ts`, including `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`.
+- Keep one `Content-Security-Policy` line in `_headers`. Cloudflare joins a header that two matching rules set with a comma, and a comma in this header means a second policy.

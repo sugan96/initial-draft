@@ -16,8 +16,9 @@ const pt = (n: number) => `${+n.toFixed(2)}pt`;
 const LINE = pt(LINE_PT);
 const DIALOGUE_LEFT = 10; // chars
 const DIALOGUE_RIGHT = 15; // chars
-const DESK = "#EDEDEB"; // background between pages (docs/design/project/project.html)
-const GAP_PX = 32;
+export const DESK = "#EDEDEB"; // background between pages (docs/design/project/project.html)
+export const GAP_PX = 32;
+export const DESK_PADDING = "40px 24px 64px";
 
 // Bottom of one page, gap, top of the next. Drawn between lines, or inside a
 // line (replacing the space at a sentence end) when dialogue or action splits.
@@ -249,7 +250,7 @@ export default function Editor({ initial, paper = "a4", names = [], onChange, on
   }, [split, paper]);
 
   return (
-    <div style={{ background: DESK, padding: "40px 24px 64px" }}>
+    <div style={{ background: DESK, padding: DESK_PADDING }}>
       <TitlePage initial={split.values} g={PAPERS[paper]} gap={GAP_PX} onChange={onTitle} />
       <div ref={host} style={{ width: "fit-content", margin: "0 auto" }} />
     </div>

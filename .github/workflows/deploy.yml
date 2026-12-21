@@ -1,11 +1,11 @@
-# Lint and build on every pull request. Deploy on a push to master
-# (docs/0009-deployment.md).
+# Lint, test and build on every pull request. A push to master deploys the live site,
+# a push to dev deploys the staging site (docs/0009-deployment.md).
 name: deploy
 
 on:
   pull_request:
   push:
-    branches: [master]
+    branches: [master, dev]
 
 permissions:
   contents: read
@@ -27,9 +27,40 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
+      - run: pnpm test
       - run: pnpm build
+      # Worker secrets go up with the deploy through --secrets-file. A repository secret
+      # that is empty or missing is left out, and the Worker keeps its earlier value.
+      # The values are never printed. The staging Worker has its own cookie key and
+      # never gets the live one.
       - if: github.event_name == 'push'
-        run: pnpm exec wrangler deploy
+        run: |
+          umask 077
+          secrets="$RUNNER_TEMP/worker-secrets.json"
+          trap 'rm -f "$secrets"' EXIT
+          if [ "$GITHUB_REF_NAME" = "master" ]; then
+            target="--env="
+            export WORKER_COOKIE_KEY="$LIVE_COOKIE_KEY"
+          else
+            target="--env=staging"
+            export WORKER_COOKIE_KEY="$STAGING_COOKIE_KEY"
+          fi
+          node -e '
+            const out = {};
+            if (process.env.GOOGLE_CLIENT_SECRET) out.GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET;
+            if (process.env.WORKER_COOKIE_KEY) out.COOKIE_KEY = process.env.WORKER_COOKIE_KEY;
+            if (Object.keys(out).length) require("fs").writeFileSync(process.argv[1], JSON.stringify(out));
+          ' "$secrets"
+          if [ -s "$secrets" ]; then
+            pnpm exec wrangler deploy "$target" --secrets-file "$secrets"
+          else
+            pnpm exec wrangler deploy "$target"
+          fi
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          # Not named COOKIE_KEY: wrangler lets a process variable of a secret's name
+          # override a dotenv secrets file, so the staging deploy must not carry it.
+          LIVE_COOKIE_KEY: ${{ secrets.COOKIE_KEY }}
+          STAGING_COOKIE_KEY: ${{ secrets.STAGING_COOKIE_KEY }}

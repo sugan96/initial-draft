@@ -1,4 +1,12 @@
 // Create and open project folders (docs/0003-project-format.md decision 1).
+import { AlreadyExistsError, NotFoundError, type Project } from "../storage/storage.ts";
+import { removeRecent } from "../storage/recent.ts";
+import { deleteDrafts } from "../project/drafts.ts";
+
+/** After a project is deleted: it leaves the recent list and its drafts are deleted (docs/0011-delete-project.md decision 5). */
+export async function forgetProject(key: string): Promise<void> {
+  await Promise.all([removeRecent(key), deleteDrafts(key)]);
+}
 
 export const FORMAT_VERSION = 1;
 
@@ -12,69 +20,54 @@ export function nameError(raw: string): string | null {
   return null;
 }
 
-async function has(dir: FileSystemDirectoryHandle, name: string): Promise<boolean> {
-  try {
-    await dir.getDirectoryHandle(name);
-    return true;
-  } catch (e) {
-    const err = e as DOMException;
-    if (err.name === "NotFoundError") return false;
-    if (err.name === "TypeMismatchError") return true; // a file with that name
-    throw e;
-  }
-}
-
-async function writeText(dir: FileSystemDirectoryHandle, name: string, text: string) {
-  const file = await dir.getFileHandle(name, { create: true });
-  const w = await file.createWritable();
-  await w.write(text);
-  await w.close();
-}
-
-/** Creates `<name>/` inside `parent` with project.json, scripts/<name>.fountain and characters/. */
-export async function createProject(parent: FileSystemDirectoryHandle, raw: string): Promise<FileSystemDirectoryHandle> {
+/**
+ * Makes a project with the layout of decision 1: project.json, scripts/<name>.fountain and characters/.
+ * `make` creates the empty project folder, with scripts/ and characters/, and throws AlreadyExistsError when the name is taken.
+ */
+export async function createProject<P extends Project>(raw: string, make: (name: string) => Promise<P>): Promise<P> {
   const error = nameError(raw);
   if (error) throw new Error(error);
   const name = raw.trim();
-  if (await has(parent, name)) throw new Error(`"${name}" already exists in this folder. Choose another name.`);
-  const dir = await parent.getDirectoryHandle(name, { create: true });
-  await writeText(dir, "project.json", JSON.stringify({ version: FORMAT_VERSION, paper: "a4" }) + "\n");
-  const scripts = await dir.getDirectoryHandle("scripts", { create: true });
-  await writeText(scripts, `${name}.fountain`, "");
-  await dir.getDirectoryHandle("characters", { create: true });
-  return dir;
+  const p = await make(name).catch((e) => {
+    throw e instanceof AlreadyExistsError ? new Error(`"${name}" already exists in this folder. Choose another name.`) : e;
+  });
+  await Promise.all([
+    p.write("project.json", JSON.stringify({ version: FORMAT_VERSION, paper: "a4" }) + "\n", null),
+    p.write(`scripts/${name}.fountain`, "", null),
+  ]);
+  return p;
 }
 
-async function readJson(dir: FileSystemDirectoryHandle): Promise<Record<string, unknown>> {
-  return JSON.parse(await (await (await dir.getFileHandle("project.json")).getFile()).text());
-}
-
-/** The project's paper size (decision 0001-6). Missing or unknown reads as A4. */
-export async function readPaper(dir: FileSystemDirectoryHandle): Promise<"a4" | "letter"> {
-  return (await readJson(dir)).paper === "letter" ? "letter" : "a4";
+async function readJson(p: Project): Promise<Record<string, unknown>> {
+  return JSON.parse((await p.read("project.json")).text);
 }
 
 /** Changes the paper size, keeping every other key in project.json. */
-export async function writePaper(dir: FileSystemDirectoryHandle, paper: "a4" | "letter"): Promise<void> {
-  await writeText(dir, "project.json", JSON.stringify({ ...(await readJson(dir)), paper }) + "\n");
+export async function writePaper(p: Project, paper: "a4" | "letter"): Promise<void> {
+  await p.write("project.json", JSON.stringify({ ...(await readJson(p)), paper }) + "\n", null);
 }
 
-/** Error message when `dir` is not a project this app can open, or null when it is. */
-export async function projectError(dir: FileSystemDirectoryHandle): Promise<string | null> {
+/**
+ * Checks that `p` is a project this app can open and returns its paper size (decision 0001-6; missing or unknown
+ * reads as A4). project.json is read once for both. Throws an Error with a message for the writer.
+ */
+export async function openProject(p: Project): Promise<"a4" | "letter"> {
   let text: string;
   try {
-    text = await (await (await dir.getFileHandle("project.json")).getFile()).text();
+    text = (await p.read("project.json")).text;
   } catch (e) {
-    if ((e as DOMException).name === "NotFoundError") return "Not a project folder. It has no project.json.";
-    throw e;
+    throw e instanceof NotFoundError ? new Error("Not a project folder.") : e;
   }
-  let version: unknown;
+  // User-facing text names no file (docs/0010-google-drive.md decision 7).
+  const damaged = new Error("The project settings are damaged and cannot be read.");
+  let json: { version?: unknown; paper?: unknown };
   try {
-    version = (JSON.parse(text) as { version?: unknown }).version;
+    json = JSON.parse(text);
   } catch {
-    return "project.json is not valid JSON.";
+    throw damaged;
   }
-  if (!Number.isInteger(version) || (version as number) < 1) return "project.json has no valid version.";
-  if ((version as number) > FORMAT_VERSION) return "Made by a newer version of the app. Reload to update.";
-  return null;
+  const version = json?.version;
+  if (!Number.isInteger(version) || (version as number) < 1) throw damaged;
+  if ((version as number) > FORMAT_VERSION) throw new Error("Made by a newer version of the app. Reload to update.");
+  return json.paper === "letter" ? "letter" : "a4";
 }

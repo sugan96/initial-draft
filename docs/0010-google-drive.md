@@ -31,7 +31,8 @@ The project screen and the home screen stop calling `FileSystemDirectoryHandle` 
 - Why: `drive.file` is a non-sensitive scope. Google asks for no review and no security assessment. Every scope that reads the rest of a Drive is restricted, and its yearly assessment is done by a paid third party.
 - A project is a folder the app creates in the writer's Drive, with the layout of decision 0003. The app marks the folder with an `appProperties` entry and finds its projects by that mark.
 - The home screen lists the writer's Drive projects on any device they sign in on. No Google file picker, so no API key.
-- A file the writer adds to the folder by hand in Google Drive is not shown, because the app did not create it. A file the app created and another tool edited is read as normal, with the conflict check.
+- A file the writer adds to the folder by hand in Google Drive is not shown, because the app did not create it. A file the app created and another tool edited is read as normal, with the conflict check. Confirmed in a test against real Google Drive (2026-12-21).
+- Moving a project folder to the trash through the API fails with 403 when the folder holds a file the app did not create: "The user has not granted the app ... write access to the child file". Confirmed in the same test. The app has no "delete project" action. A later one must handle this answer, for example by telling the writer to delete the folder in Google Drive.
 - The mark is `appProperties: { initialDraft: "project" }`. A Drive project's key is `drive:<folder id>`, and the recent list keeps the folder id.
 - Drive allows two files with the same name in a folder, and its names are case-sensitive. The app checks the name, without case, before it creates or renames, like a local folder on macOS and Windows. If two files share a name anyway (made outside the app), an exact match wins over a match without case, and among equals the oldest file wins.
 - Every file is uploaded with its content, an empty file too, so it has an `md5Checksum`. If Drive gives no checksum, the file's modified time is the version. A rename also changes the modified time, so this can show a conflict that is not one, but it never hides one.
@@ -88,9 +89,11 @@ Design: the `docs/design/home/` and `docs/design/project/` files whose names sta
 - Browser without local folders (Firefox, Safari, phones): Google Drive is the main action. Connected, the screen lists the Drive projects, as cards on a wide screen and as rows on a phone, and "New project" makes a Drive project.
 - New project: "Save in" chooses "This computer" (the default where local folders work) or "Google Drive", in "My Drive". Not connected, the Google Drive choice offers "Connect Google Drive". Without local folders there is no choice: the project goes to Google Drive. "Will be created" shows no file extension and no `project.json`.
 - Drive project cards in the recent list: not connected, the card says "Click to connect Google Drive" and opens sign-in. A project that is not in the writer's Drive project list (trashed, deleted, or made by another Google account) shows "Not in Google Drive" with Remove. If the list could not be loaded, cards show as ready.
-- No "Connected as" line: the `drive.file` scope may not give the account email. No "Changed" date on Drive projects: Drive does not reliably change a folder's date when a file in it changes.
+- Connected, the Google Drive area shows "Connected as" and the account email, read with `GET /drive/v3/about?fields=user(emailAddress)`. The `drive.file` scope allows this request: confirmed in a test against real Google Drive (2026-12-21). If the request fails, the area shows without the line.
+- No "Changed" date on Drive projects: a folder's `modifiedTime` does not change when a file in it changes. Confirmed in the same test.
 - Project screen for a Drive project: a "Google Drive" marker after the project name. The conflict banner says "changed in Google Drive" and offers "Load Google Drive version". Delete says "It moves to your Google Drive trash."
-- When a read or a save ends in a sign-out, the project screen shows "Reconnect to Google Drive to keep saving." Autosave pauses, edits keep going to the draft, and the status is "Not saved".
+- When a read or a save ends in a sign-out, the project screen shows "Reconnect to Google Drive to keep saving." Autosave pauses, edits keep going to the draft, and the status is "Not saved". This holds for every storage call on the project screen, a character rename and its undo too: a sign-out never shows as an error message.
+- "Disconnect" forgets the access token only when the sign-out request succeeds. If it fails, the screen stays connected and shows the error, because the cookie is still there.
 
 ### 8. Local development
 
@@ -98,3 +101,24 @@ Design: the `docs/design/home/` and `docs/design/project/` files whose names sta
 - Drive is run locally with `pnpm build` and then `pnpm dev:worker`, which runs `wrangler dev` and serves `out/` and the Worker script on one origin, `http://localhost:8787`. That origin's callback URL is registered in the Google client.
 - `pnpm dev:worker` passes `--infer-origin-from-routes=false`. Without it, `wrangler dev` gives the script the custom domain's host as the request URL, so the callback URL sent to Google would be `http://initial-draft.sugan.xyz/api/auth/callback`, which is not registered.
 - Local secrets are in `.dev.vars`, which git ignores.
+
+### 9. Loading states
+
+The writer tested the app against real Google Drive (2026-12-21): it works, with noticeable waits. Measured with a fake Drive that answers each request after 300 ms, opening a project with 3 scripts and 4 character sheets made 22 requests, 15 of them one after another. A character rename made 38, 34 one after another.
+
+First the waits are made shorter, without a change in what the writer sees at the end:
+
+- Requests that do not depend on each other run at the same time: the two folder listings, and the reads of the scripts and the character sheets. At most 4 requests to Drive are in flight at once, so a project of a few dozen files stays inside Drive's rate limits.
+- A request whose answer the app already holds is not sent again. Opening a project reads `project.json` once. A read, or an overwrite without a version, right after a listing of the same folder (within 3 seconds) skips the metadata request, as the listing gave the same fields. A folder the app has just made counts as listed and empty. A write with a version always checks it first, as before (decision 1).
+- The project screen shows the scripts list and the opened script as soon as they are read. The character list waits for every script and sheet, so a name in it, "Create sheet" and a rename always act on complete data.
+- No persistent cache, no service worker, no background sync.
+
+Then every wait the writer can still notice gets an indicator. Design: `docs/design/home/loading-states.html` and `docs/design/project/loading-states.html`.
+
+- Opening a project and switching scripts: the paper shows a skeleton of a screenplay, with bars where the lines would be: the title page block, a scene heading on the left, action lines, a centred character cue, a parenthetical and narrower dialogue. The bars use the editor's page metrics, so nothing moves when the text arrives. The sidebar shows skeleton rows for scripts and characters. A character sheet shows a skeleton of its header card.
+- Home: while the first connection check runs, the screen shows skeletons for what is not known yet, never the "Connect Google Drive" screen of a writer who turns out to be connected. The Google Drive project list uses the same skeleton rows.
+- Buttons that start a network action show a small spinner and a busy label on the button and cannot be pressed twice: "Create project" ("Creating…"), "Connect Google Drive" and "Reconnect" ("Connecting…"), "Disconnect" ("Disconnecting…"), "Retry" ("Retrying…"), "Delete" ("Deleting…"), "Create sheet" ("Creating…"). The name field for a new or renamed script shows a spinner and "Creating…" or "Renaming…" under it.
+- The save status keeps its wording: "Saving…".
+- An indicator shows only when a wait passes 150 ms, so fast local folders do not flicker. Once shown it stays at least 400 ms, so it does not flash. Local folder projects use the same components.
+- Bars pulse softly. With "reduce motion" set, bars and spinners do not move. A loading region has `aria-busy` and a visually hidden text such as "Loading Heist".
+- The bars and the spinner are the app's own small components (`components/loading.tsx`), in the existing colours. No shadcn component is added: its `Skeleton` is a plain pulsing block and its `Spinner` is the same lucide icon used here.

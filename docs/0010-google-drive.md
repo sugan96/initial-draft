@@ -32,7 +32,11 @@ The project screen and the home screen stop calling `FileSystemDirectoryHandle` 
 - A project is a folder the app creates in the writer's Drive, with the layout of decision 0003. The app marks the folder with an `appProperties` entry and finds its projects by that mark.
 - The home screen lists the writer's Drive projects on any device they sign in on. No Google file picker, so no API key.
 - A file the writer adds to the folder by hand in Google Drive is not shown, because the app did not create it. A file the app created and another tool edited is read as normal, with the conflict check.
-- Drive allows two files with the same name in a folder. The app checks the name before it creates or renames.
+- The mark is `appProperties: { initialDraft: "project" }`. A Drive project's key is `drive:<folder id>`, and the recent list keeps the folder id.
+- Drive allows two files with the same name in a folder, and its names are case-sensitive. The app checks the name, without case, before it creates or renames, like a local folder on macOS and Windows. If two files share a name anyway (made outside the app), an exact match wins over a match without case, and among equals the oldest file wins.
+- Every file is uploaded with its content, an empty file too, so it has an `md5Checksum`. If Drive gives no checksum, the file's modified time is the version. A rename also changes the modified time, so this can show a conflict that is not one, but it never hides one.
+- A rename is one update of the file's name in Drive. The content and its version stay the same.
+- Folder ids are kept while the project is open. A subfolder trashed by hand in Google Drive during that time is not noticed until the project is opened again.
 - Deleting a script moves the file to the Drive trash, where the writer can get it back for 30 days. A local folder deletes it for good, as before.
 - Out of scope: moving a local project to Drive or back, and projects shared between Google accounts.
 

@@ -1,24 +1,32 @@
 "use client";
 
-// Home page: recent projects, new project, open folder (design: docs/design/home/).
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Check, Cloud, FileText, Folder, FolderX, Lock, MoreHorizontal, Monitor, Plus, X } from "lucide-react";
+// Home page: recent projects, Google Drive projects, new project, open folder
+// (design: docs/design/home/, docs/0010-google-drive.md decision 7).
+import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ChevronRight, Cloud, CloudOff, FileText, Folder, FolderX, Lock, MoreHorizontal, Monitor, Plus, RotateCw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { DriveLogo } from "@/components/drive-logo";
 import { createProject, nameError, projectError } from "./project";
+import { DriveFolder, type DriveProjectInfo, listProjects, myDrive, newProject } from "../storage/drive";
+import { google, isConnected, SignedOutError, signIn } from "../storage/google";
 import { fromRecent, type LocalFolder, localSupported, pickFolder } from "../storage/local";
 import { listRecent, removeRecent, type Recent } from "../storage/recent";
+import { AlreadyExistsError } from "../storage/storage";
 import { ProjectScreen } from "../project/screen";
 
-type Status = "ready" | "needs-access" | "missing";
+// "signed-out": a Drive project while Google Drive is not connected.
+type Status = "ready" | "needs-access" | "missing" | "signed-out";
 type Row = Recent & { status: Status; opened: string };
+type Opened = LocalFolder | DriveFolder;
 
 const SCRIPT_FONT = "font-[family-name:var(--font-script)]";
 // How long to wait for the browser's answer to a permission request before offering the folder picker.
 const ASK_HINT_MS = 2000;
+const LOCAL_BROWSERS = "Folders on your computer work in Chrome, Edge, Opera, Vivaldi and Arc on desktop.";
 
 // null on the server (static build), then the real answer in the browser.
 const noop = () => () => {};
@@ -34,9 +42,10 @@ function ago(t: number): string {
   return "just now";
 }
 
+// A Drive project's status depends on the connection and the Drive list, so it is worked out when shown.
 async function loadRows(): Promise<Row[]> {
   const recent = await listRecent();
-  return Promise.all(recent.map(async (r) => ({ ...r, status: await fromRecent(r).status(), opened: ago(r.openedAt) })));
+  return Promise.all(recent.map(async (r) => ({ ...r, status: r.kind === "local" ? await fromRecent(r).status() : "ready", opened: ago(r.openedAt) })));
 }
 
 export function Home() {
@@ -44,7 +53,7 @@ export function Home() {
   if (supported === null) return null;
   return (
     <div className="flex min-h-screen flex-col bg-[#FAFAF9] text-zinc-900">
-      {supported ? <Projects /> : <><Header /><Unsupported /></>}
+      <Projects local={supported} />
     </div>
   );
 }
@@ -52,7 +61,7 @@ export function Home() {
 function Header() {
   return (
     <header className="border-b border-[#EBEBE9] bg-white">
-      <div className="mx-auto flex h-15 max-w-[1120px] items-center justify-between gap-4 px-8">
+      <div className="mx-auto flex h-14 max-w-[1120px] items-center justify-between gap-4 px-4 sm:h-15 sm:px-8">
         <div className="flex items-center gap-2.5">
           <div className="flex size-7 items-center justify-center rounded-[7px] bg-zinc-900">
             <FileText aria-hidden className="size-4 text-white" />
@@ -61,26 +70,54 @@ function Header() {
         </div>
         <div className="hidden items-center gap-2 text-[13px] text-zinc-600 sm:flex">
           <Lock aria-hidden className="size-[15px]" />
-          Files stay on your computer
+          Files stay in your own storage
         </div>
       </div>
     </header>
   );
 }
 
-function Projects() {
+// The query a failed Google sign-in comes back with (docs/0010-google-drive.md decision 7).
+const signInFailedNow = () => new URLSearchParams(window.location.search).get("drive") === "error";
+
+function Projects({ local }: { local: boolean }) {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const [opened, setOpened] = useState<LocalFolder | null>(null);
+  const [opened, setOpened] = useState<Opened | null>(null);
   const [repick, setRepick] = useState(false); // the banner offers the folder picker
   const attempt = useRef(0); // counts open() calls, so an answer to an older request is ignored
+  const [connected, setConnected] = useState<boolean | null>(null); // null until the token endpoint answers
+  const [drive, setDrive] = useState<DriveProjectInfo[] | null>(null); // null while loading
+  const [driveError, setDriveError] = useState<string | null>(null);
+  const [signInFailed, setSignInFailed] = useState(signInFailedNow);
 
   const load = async () => setRows(await loadRows());
 
-  useEffect(() => {
-    loadRows().then(setRows, (e) => setError(`Could not read recent projects: ${(e as Error).message}`));
+  const loadDrive = useCallback(async () => {
+    setDrive(null);
+    setDriveError(null);
+    try {
+      setDrive(await listProjects(myDrive));
+    } catch (e) {
+      if (e instanceof SignedOutError) setConnected(false);
+      else setDriveError((e as Error).message);
+    }
   }, []);
+
+  useEffect(() => {
+    // Shown once: a reload must not show the sign-in error again.
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("drive")) {
+      url.searchParams.delete("drive");
+      window.history.replaceState(null, "", url);
+    }
+    loadRows().then(setRows, (e) => setError(`Could not read recent projects: ${(e as Error).message}`));
+    isConnected().then((c) => {
+      setConnected(c);
+      if (c) void loadDrive();
+    });
+  }, [loadDrive]);
 
   // Access to a recent folder (docs/0002-storage-byos.md decision 4). The browser's permission dialog is not
   // reliable: Arc does not show it, and Chrome skips it when file editing is blocked for the site or the dialog
@@ -120,6 +157,21 @@ function Projects() {
     }
   };
 
+  const openDrive = async (folder: DriveFolder) => {
+    ++attempt.current;
+    setError(null);
+    setRepick(false);
+    try {
+      const problem = await projectError(folder);
+      if (problem) return setError(`${folder.name}: ${problem}`);
+      await folder.remember();
+      setOpened(folder);
+    } catch (e) {
+      if (e instanceof SignedOutError) setConnected(false);
+      setError(`${folder.name}: ${(e as Error).message}`);
+    }
+  };
+
   const openFolder = async () => {
     try {
       const folder = await pickFolder("open-project");
@@ -134,67 +186,160 @@ function Projects() {
     await load();
   };
 
-  if (opened) return <ProjectScreen project={opened} onClose={() => { setOpened(null); void load(); }} />;
+  const disconnect = async () => {
+    setError(null);
+    try {
+      await google.signOut();
+      setConnected(false);
+      setDrive(null);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
 
-  if (rows === null) return null;
+  const statusOf = (r: Row): Status => {
+    if (r.kind === "local") return r.status;
+    if (!connected) return "signed-out";
+    // Only a loaded list can say a project is gone; while it loads or after it failed, the card stays ready.
+    return drive && !drive.some((p) => p.id === r.ref) ? "missing" : "ready";
+  };
+  const openRow = (r: Row) => {
+    if (r.kind === "local") return open(fromRecent(r));
+    if (statusOf(r) === "signed-out") return signIn();
+    return openDrive(new DriveFolder(myDrive, r.ref as string, r.name));
+  };
+  const openListed = (p: DriveProjectInfo) => openDrive(new DriveFolder(myDrive, p.id, p.name));
+
+  if (opened) return <ProjectScreen project={opened} onClose={() => { setOpened(null); void load(); if (connected) void loadDrive(); }} />;
+
+  if (rows === null || connected === null) return null;
+
+  const banners = (
+    <>
+      {signInFailed && (
+        <ErrorBanner message="Google sign-in did not finish. Try again." onClose={() => setSignInFailed(false)}>
+          <Button variant="outline" size="sm" className="flex-none" onClick={signIn}><DriveLogo size={14} />Connect Google Drive</Button>
+        </ErrorBanner>
+      )}
+      {error && (
+        <ErrorBanner message={error} onClose={() => setError(null)}>
+          {repick && <Button variant="outline" size="sm" className="flex-none" onClick={openFolder}><Folder aria-hidden />Pick folder</Button>}
+        </ErrorBanner>
+      )}
+    </>
+  );
+  const dialog = (
+    <NewProjectDialog
+      open={creating}
+      onOpenChange={setCreating}
+      local={local}
+      connected={connected}
+      onCreated={async (folder) => {
+        setCreating(false);
+        await folder.remember();
+        setOpened(folder);
+      }}
+    />
+  );
+  const driveList = { projects: drive, error: driveError, onOpen: openListed, onRetry: loadDrive };
+
+  if (!local) {
+    return (
+      <>
+        <Header />
+        {connected ? (
+          <DriveOnly {...driveList} banners={banners} onNew={() => setCreating(true)} onDisconnect={disconnect} />
+        ) : (
+          <NoFolders banners={banners} />
+        )}
+        {dialog}
+      </>
+    );
+  }
+
+  // Once Drive is in use, each card says where its project lives.
+  const showWhere = connected || rows.some((r) => r.kind === "drive");
 
   return (
     <>
       <Header />
-      {rows.length === 0 ? (
-        <Empty onNew={() => setCreating(true)} onOpen={openFolder} />
+      {rows.length === 0 && !connected ? (
+        <>
+          <Empty onNew={() => setCreating(true)} onOpen={openFolder} />
+          {(error || signInFailed) && <div className="mx-auto flex max-w-[560px] flex-col gap-3 px-6">{banners}</div>}
+        </>
       ) : (
         <main className="mx-auto flex max-w-[1120px] flex-col gap-8 px-8 pb-16 pt-14">
           <div className="flex flex-wrap items-end justify-between gap-5">
             <div className="flex flex-col gap-1.5">
               <h1 className="text-[30px] font-semibold tracking-tight">Projects</h1>
-              <p className="text-[15px] text-zinc-600">Recent projects on this computer.</p>
+              <p className="text-[15px] text-zinc-600">{showWhere ? "Recent projects in this browser." : "Recent projects on this computer."}</p>
             </div>
             <div className="flex flex-wrap gap-2.5">
               <Button variant="outline" className="h-10" onClick={openFolder}><Folder aria-hidden />Open folder</Button>
               <Button className="h-10" onClick={() => setCreating(true)}><Plus aria-hidden />New project</Button>
             </div>
           </div>
-          {error && <ErrorBanner message={error} onClose={() => setError(null)} onPick={repick ? openFolder : undefined} />}
+          {banners}
           <ul className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-5">
             <li className="flex">
-              <button type="button" onClick={() => setCreating(true)} className="flex min-h-[268px] flex-1 cursor-pointer flex-col items-center justify-center gap-3 rounded-xl border-[1.5px] border-dashed border-[#D4D4D1] p-6 text-zinc-700 hover:border-zinc-400 hover:bg-white">
-                <span className="flex size-10 items-center justify-center rounded-full border border-[#E4E4E2] bg-white shadow-xs"><Plus aria-hidden className="size-[18px]" /></span>
-                <span className="text-sm font-semibold text-zinc-900">New project</span>
-                <span className="text-[13px] text-zinc-600">Create a folder for a new script</span>
-              </button>
+              <NewCard onClick={() => setCreating(true)} text={connected ? "On this computer or in Google Drive" : "Create a folder for a new script"} />
             </li>
             {rows.map((r) => (
-              <ProjectCard key={r.key} row={r} onOpen={() => open(fromRecent(r))} onRemove={() => remove(r.key)} />
+              <ProjectCard key={r.key} row={r} status={statusOf(r)} showWhere={showWhere} onOpen={() => openRow(r)} onRemove={() => remove(r.key)} />
             ))}
           </ul>
-          <p className="border-t border-[#EBEBE9] pt-2 text-[13px] text-zinc-600">Each project is a folder on your computer. This list is kept only in this browser.</p>
+          {connected ? (
+            <section aria-labelledby="gd-title" className="flex flex-col gap-3">
+              <div className="flex items-end justify-between gap-4">
+                <div className="flex flex-col gap-1">
+                  <h2 id="gd-title" className="flex items-center gap-2 text-lg font-semibold tracking-tight"><DriveLogo size={18} />Google Drive</h2>
+                  {!drive && !driveError && <p className="text-sm text-zinc-600">Loading your projects…</p>}
+                </div>
+                <Button variant="ghost" size="sm" className="text-[13px] text-zinc-600" onClick={disconnect}>Disconnect</Button>
+              </div>
+              <DriveList {...driveList} rows />
+            </section>
+          ) : (
+            <section aria-labelledby="gd-title" className="flex items-center gap-4 rounded-xl border border-[#E8E8E6] bg-white px-6 py-5">
+              <div className="flex size-10 flex-none items-center justify-center rounded-[10px] border border-[#E4E4E2] bg-[#F4F4F2]"><DriveLogo size={20} /></div>
+              <div className="flex flex-1 flex-col gap-1">
+                <h2 id="gd-title" className="text-[15px] font-semibold">Google Drive</h2>
+                <p className="text-sm text-zinc-600">Keep projects in your Google Drive and open them on any device.</p>
+              </div>
+              <Button variant="outline" className="h-10" onClick={signIn}>Connect Google Drive</Button>
+            </section>
+          )}
+          <p className="border-t border-[#EBEBE9] pt-2 text-[13px] text-zinc-600">
+            {connected
+              ? "The recent list is kept only in this browser. Your Google Drive projects show on every device where you connect."
+              : "Each project is a folder on your computer or in your Google Drive. This list is kept only in this browser."}
+          </p>
         </main>
       )}
-      {rows.length === 0 && error && (
-        <div className="mx-auto max-w-[560px] px-6"><ErrorBanner message={error} onClose={() => setError(null)} /></div>
-      )}
-      <NewProjectDialog
-        open={creating}
-        onOpenChange={setCreating}
-        onCreated={async (folder) => {
-          setCreating(false);
-          await folder.remember();
-          setOpened(folder);
-        }}
-      />
+      {dialog}
     </>
   );
 }
 
-// `onPick`: offer the folder picker, for when the browser did not give access to a recent folder.
-function ErrorBanner({ message, onClose, onPick }: { message: string; onClose: () => void; onPick?: () => void }) {
+function ErrorBanner({ message, onClose, children }: { message: string; onClose: () => void; children?: ReactNode }) {
   return (
     <div role="alert" className="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
       <span className="flex-1">{message}</span>
-      {onPick && <Button variant="outline" size="sm" className="flex-none" onClick={onPick}><Folder aria-hidden />Pick folder</Button>}
+      {children}
       <button type="button" aria-label="Dismiss" onClick={onClose} className="cursor-pointer rounded p-0.5 text-red-800 hover:bg-red-100"><X aria-hidden className="size-4" /></button>
     </div>
+  );
+}
+
+// `short`: next to cards with the name only, so the row is as tall as those cards.
+function NewCard({ onClick, text, short = false }: { onClick: () => void; text: string; short?: boolean }) {
+  return (
+    <button type="button" onClick={onClick} className={`flex ${short ? "" : "min-h-[268px]"} flex-1 cursor-pointer flex-col items-center justify-center gap-3 rounded-xl border-[1.5px] border-dashed border-[#D4D4D1] p-6 text-zinc-700 hover:border-zinc-400 hover:bg-white`}>
+      <span className="flex size-10 items-center justify-center rounded-full border border-[#E4E4E2] bg-white shadow-xs"><Plus aria-hidden className="size-[18px]" /></span>
+      <span className="text-sm font-semibold text-zinc-900">New project</span>
+      <span className="text-[13px] text-zinc-600">{text}</span>
+    </button>
   );
 }
 
@@ -215,18 +360,23 @@ function PagePreview() {
   );
 }
 
-function ProjectCard({ row, onOpen, onRemove }: { row: Row; onOpen: () => void; onRemove: () => void }) {
-  if (row.status === "missing") {
+const CARD = "relative flex flex-col overflow-hidden rounded-xl border border-[#E8E8E6] bg-white shadow-[0_1px_2px_rgba(16,16,20,0.04),0_4px_12px_rgba(16,16,20,0.04)] hover:border-zinc-300";
+const PILL = "inline-flex items-center gap-1.5 self-start rounded-full border border-amber-200 bg-yellow-50 px-2.5 py-0.5 text-xs font-medium text-yellow-800";
+
+function ProjectCard({ row, status, showWhere, onOpen, onRemove }: { row: Row; status: Status; showWhere: boolean; onOpen: () => void; onRemove: () => void }) {
+  const drive = row.kind === "drive";
+  if (status === "missing") {
+    const Gone = drive ? CloudOff : FolderX;
     return (
       <li className="flex flex-col overflow-hidden rounded-xl border border-[#E8E8E6] bg-white">
-        <div className="flex h-[168px] items-center justify-center border-b border-[#EDEDEB] bg-[#FAFAF9] text-zinc-400"><FolderX aria-hidden className="size-10" strokeWidth={1.5} /></div>
+        <div className="flex h-[168px] items-center justify-center border-b border-[#EDEDEB] bg-[#FAFAF9] text-zinc-400"><Gone aria-hidden className="size-10" strokeWidth={1.5} /></div>
         <div className="flex flex-col gap-2 px-4 pb-4 pt-3.5">
           <div className="flex flex-col gap-1">
             <span className={`${SCRIPT_FONT} text-base font-bold text-zinc-500`}>{row.name}</span>
             <span className="text-[13px] text-zinc-600">Opened {row.opened}</span>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <span className="rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-xs font-medium text-red-800">Folder not found</span>
+            <span className="rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-xs font-medium text-red-800">{drive ? "Not in Google Drive" : "Folder not found"}</span>
             <Button variant="outline" size="sm" onClick={onRemove}>Remove</Button>
           </div>
         </div>
@@ -234,19 +384,21 @@ function ProjectCard({ row, onOpen, onRemove }: { row: Row; onOpen: () => void; 
     );
   }
   return (
-    <li className="relative flex flex-col overflow-hidden rounded-xl border border-[#E8E8E6] bg-white shadow-[0_1px_2px_rgba(16,16,20,0.04),0_4px_12px_rgba(16,16,20,0.04)] hover:border-zinc-300">
+    <li className={CARD}>
       <button type="button" onClick={onOpen} className="flex cursor-pointer flex-col text-left">
         <PagePreview />
         <div className="flex flex-col gap-2 px-4 pb-4 pt-3.5">
           <div className="flex flex-col gap-1">
             <span className={`${SCRIPT_FONT} text-base font-bold`}>{row.name}</span>
             <span className="text-[13px] text-zinc-600">Opened {row.opened}</span>
+            {showWhere && status === "ready" && (
+              <span className="mt-1 flex items-center gap-1.5 text-xs font-medium text-zinc-600">
+                {drive ? <><DriveLogo size={14} />Google Drive</> : <><Monitor aria-hidden className="size-3.5" />On this computer</>}
+              </span>
+            )}
           </div>
-          {row.status === "needs-access" && (
-            <span className="inline-flex items-center gap-1.5 self-start rounded-full border border-amber-200 bg-yellow-50 px-2.5 py-0.5 text-xs font-medium text-yellow-800">
-              <Lock aria-hidden className="size-3" />Click to allow access
-            </span>
-          )}
+          {status === "needs-access" && <span className={PILL}><Lock aria-hidden className="size-3" />Click to allow access</span>}
+          {status === "signed-out" && <span className={PILL}><DriveLogo size={12} />Click to connect Google Drive</span>}
         </div>
       </button>
       <DropdownMenu>
@@ -260,6 +412,114 @@ function ProjectCard({ row, onOpen, onRemove }: { row: Row; onOpen: () => void; 
         </DropdownMenuContent>
       </DropdownMenu>
     </li>
+  );
+}
+
+type DriveListProps = { projects: DriveProjectInfo[] | null; error: string | null; onOpen: (p: DriveProjectInfo) => void; onRetry: () => void };
+const BOX = "rounded-xl border border-[#E8E8E6] bg-white shadow-[0_1px_2px_rgba(16,16,20,0.04)]";
+
+// The writer's Drive projects as rows, with loading, empty and error states (docs/design/home/drive-list-states.html).
+// `rows`: show the projects as rows at every width; else only on a phone (the caller shows cards above that).
+function DriveList({ projects, error, onOpen, onRetry, rows = false }: DriveListProps & { rows?: boolean }) {
+  if (error) {
+    return (
+      <div role="alert" className="flex items-center gap-3 rounded-lg border border-red-200 bg-red-50 py-3 pl-4 pr-3 text-sm text-red-900">
+        <span className="flex-1">{error}</span>
+        <Button variant="outline" size="sm" className="flex-none" onClick={onRetry}><RotateCw aria-hidden />Retry</Button>
+      </div>
+    );
+  }
+  if (!projects) {
+    const bar = "h-2.5 rounded-[5px] bg-[#EDEDEB]";
+    return (
+      <div aria-busy="true" className={`overflow-hidden ${BOX}`}>
+        {[[120, 84], [150, 72], [96, 90]].map(([a, b]) => (
+          <div key={a} className="flex h-14 items-center gap-3 border-b border-[#EDEDEB] px-4 last:border-b-0">
+            <div className="size-4 rounded bg-[#EDEDEB]" />
+            <div className={bar} style={{ width: a }} />
+            <div className={`${bar} ml-auto`} style={{ width: b }} />
+          </div>
+        ))}
+      </div>
+    );
+  }
+  if (projects.length === 0) {
+    return (
+      <div className={`flex flex-col items-center gap-1.5 px-6 py-8 text-center ${BOX}`}>
+        <p className="text-sm font-semibold">No projects in Google Drive yet</p>
+        <p className="text-[13px] leading-normal text-zinc-600">Choose Google Drive when you create a new project.</p>
+      </div>
+    );
+  }
+  return (
+    <ul className={`overflow-hidden ${BOX} ${rows ? "" : "sm:hidden"}`}>
+      {projects.map((p) => (
+        <li key={p.id} className="border-b border-[#EDEDEB] last:border-b-0">
+          <button type="button" onClick={() => onOpen(p)} className="flex min-h-14 w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left hover:bg-[#FAFAF9]">
+            {rows && <FileText aria-hidden className="size-4 flex-none text-zinc-500" />}
+            <span className={`${SCRIPT_FONT} flex-1 truncate font-bold ${rows ? "text-[15px]" : "text-base"}`}>{p.name}</span>
+            <ChevronRight aria-hidden className={`flex-none text-zinc-400 ${rows ? "size-4" : "size-[18px]"}`} />
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// Browser without local folders, connected: Google Drive projects only (docs/design/home/drive-only.html).
+function DriveOnly({ banners, onNew, onDisconnect, ...list }: DriveListProps & { banners: ReactNode; onNew: () => void; onDisconnect: () => void }) {
+  return (
+    <main className="mx-auto flex w-full max-w-[1120px] flex-col gap-5 px-4 pb-10 pt-7 sm:gap-8 sm:px-8 sm:pb-16 sm:pt-14">
+      <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
+        <div className="flex flex-col gap-1 sm:gap-1.5">
+          <h1 className="text-[26px] font-semibold tracking-tight sm:text-[30px]">Projects</h1>
+          <p className="text-[15px] text-zinc-600">Your projects in Google Drive.</p>
+        </div>
+        <Button className="h-11 text-[15px] sm:h-10 sm:text-sm" onClick={onNew}><Plus aria-hidden />New project</Button>
+      </div>
+      {banners}
+      {list.projects && list.projects.length > 0 && !list.error && (
+        <ul className="hidden grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-5 sm:grid">
+          <li className="flex"><NewCard short onClick={onNew} text="Create a project in Google Drive" /></li>
+          {list.projects.map((p) => (
+            <li key={p.id} className={CARD}>
+              <button type="button" onClick={() => list.onOpen(p)} className="flex cursor-pointer flex-col text-left">
+                <PagePreview />
+                <span className={`${SCRIPT_FONT} px-4 pb-4 pt-3.5 text-base font-bold`}>{p.name}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <DriveList {...list} />
+      <div className="flex flex-col items-start gap-1.5 border-t border-[#EBEBE9] pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:pt-2">
+        <p className="text-[13px] leading-normal text-zinc-600">{LOCAL_BROWSERS}</p>
+        <Button variant="ghost" className="-ml-4 h-11 flex-none text-[13px] text-zinc-600 sm:ml-0 sm:h-8" onClick={onDisconnect}>Disconnect</Button>
+      </div>
+    </main>
+  );
+}
+
+// Browser without local folders, not connected (docs/design/home/no-local-folders.html).
+function NoFolders({ banners }: { banners: ReactNode }) {
+  return (
+    <main className="mx-auto flex w-full max-w-[520px] flex-col gap-4 px-4 py-8 sm:px-6 sm:py-18">
+      {banners}
+      <div className="overflow-hidden rounded-[14px] border border-[#E8E8E6] bg-white shadow-[0_1px_2px_rgba(16,16,20,0.04),0_8px_24px_rgba(16,16,20,0.05)]">
+        <div className="flex flex-col gap-5 px-5 py-6 sm:p-7">
+          <div className="flex size-10 items-center justify-center rounded-[10px] border border-[#E4E4E2] bg-[#F4F4F2]"><DriveLogo size={20} /></div>
+          <div className="flex flex-col gap-2">
+            <h1 className="text-[21px] font-semibold leading-snug tracking-tight sm:text-[22px]">Write in this browser with Google Drive</h1>
+            <p className="text-[15px] leading-relaxed text-zinc-600">Keep projects in your Google Drive and open them on any device.</p>
+          </div>
+          <div className="flex flex-col gap-2.5">
+            <Button className="h-11 text-[15px]" onClick={signIn}>Connect Google Drive</Button>
+            <p className="text-[13px] leading-normal text-zinc-600">Initial Draft can open only the files it creates in your Google Drive.</p>
+          </div>
+        </div>
+        <p className="border-t border-[#EDEDEB] bg-[#FAFAF9] px-5 py-3.5 text-[13px] leading-normal text-zinc-600 sm:px-7 sm:py-4">{LOCAL_BROWSERS}</p>
+      </div>
+    </main>
   );
 }
 
@@ -283,7 +543,7 @@ function Empty({ onNew, onOpen }: { onNew: () => void; onOpen: () => void }) {
       </div>
       <div className="flex flex-col gap-2.5">
         <h1 className="text-[30px] font-semibold tracking-tight">Write your first screenplay</h1>
-        <p className="text-base leading-relaxed text-zinc-600">A project is a folder on your computer. Your scripts and character sheets live there as plain files you own.</p>
+        <p className="text-base leading-relaxed text-zinc-600">A project is a folder on your computer or in your Google Drive. Your scripts and character sheets live there as plain files you own.</p>
       </div>
       <div className="flex flex-wrap justify-center gap-2.5">
         <Button className="h-11 px-[18px] text-[15px]" onClick={onNew}><Plus aria-hidden />New project</Button>
@@ -302,13 +562,20 @@ function Empty({ onNew, onOpen }: { onNew: () => void; onOpen: () => void }) {
   );
 }
 
-function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (o: boolean) => void; onCreated: (folder: LocalFolder) => void }) {
+const OPTION = "flex cursor-pointer items-start gap-2.5 rounded-[10px] border-[1.5px] bg-white px-3.5 py-3";
+
+// `local`: this browser has local folders, so the writer chooses where to save. Without them the project goes to Google Drive.
+function NewProjectDialog({ open, onOpenChange, onCreated, local, connected }: { open: boolean; onOpenChange: (o: boolean) => void; onCreated: (folder: Opened) => void; local: boolean; connected: boolean }) {
   const [name, setName] = useState("");
+  const [place, setPlace] = useState<"local" | "drive">(local ? "local" : "drive");
   const [parent, setParent] = useState<LocalFolder | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [taken, setTaken] = useState<string | null>(null); // the name is already a project in Google Drive
   const [busy, setBusy] = useState(false);
   const trimmed = name.trim();
   const invalid = name ? nameError(name) : null;
+  const nameProblem = invalid ?? taken;
+  const toDrive = place === "drive";
 
   const choose = async () => {
     try {
@@ -323,22 +590,39 @@ function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; on
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!parent || nameError(name)) return;
+    if (nameError(name) || (toDrive ? !connected : !parent)) return;
     setBusy(true);
     setError(null);
+    let driveTaken = false;
     try {
-      const folder = await createProject(name, (n) => parent.newFolder(n));
+      const folder: Opened = toDrive
+        ? await createProject(name, (n) => newProject(myDrive, n).catch((err) => {
+            driveTaken = err instanceof AlreadyExistsError;
+            throw err;
+          }))
+        : await createProject(name, (n) => parent!.newFolder(n));
       setName("");
       setParent(null);
       onCreated(folder);
     } catch (err) {
-      setError((err as Error).message);
+      if (driveTaken) setTaken(`A project named ${trimmed} is already in your Google Drive.`);
+      else setError((err as Error).message);
     } finally {
       setBusy(false);
     }
   };
 
-  const tree = trimmed && !invalid ? [`${parent?.name ?? "…"}/${trimmed}/`, "project.json", `scripts/${trimmed}.fountain`, "characters/"] : null;
+  const top = toDrive ? "My Drive" : (parent?.name ?? "…");
+  const tree = trimmed && !nameProblem && (!toDrive || connected) ? [`${top}/${trimmed}/`, `scripts/${trimmed}`, "characters/"] : null;
+  const option = (value: "local" | "drive", icon: ReactNode, title: string, text: string) => (
+    <label className={`${OPTION} ${place === value ? "border-zinc-900 shadow-[0_0_0_3px_rgba(24,24,27,0.08)]" : "border-[#E4E4E2]"}`}>
+      <input type="radio" name="np-place" value={value} checked={place === value} onChange={() => { setPlace(value); setError(null); }} className="mt-0.5 size-4 flex-none accent-zinc-900" />
+      <span className="flex flex-col gap-0.5">
+        <span className="flex items-center gap-1.5 text-sm font-semibold">{icon}{title}</span>
+        <span className="text-[13px] text-zinc-600">{text}</span>
+      </span>
+    </label>
+  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -351,17 +635,40 @@ function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; on
           <div className="flex flex-col gap-[18px] px-6 pb-6 pt-5">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="np-name">Project name</Label>
-              <Input id="np-name" className="h-10" value={name} onChange={(e) => setName(e.target.value)} placeholder="Heist" autoFocus aria-invalid={!!invalid} aria-describedby={invalid ? "np-name-error" : undefined} />
-              {invalid && <p id="np-name-error" className="text-[13px] text-red-700">{invalid}</p>}
+              <Input id="np-name" className="h-10" value={name} onChange={(e) => { setName(e.target.value); setTaken(null); }} placeholder="Heist" autoFocus aria-invalid={!!nameProblem} aria-describedby={nameProblem ? "np-name-error" : undefined} />
+              {nameProblem && <p id="np-name-error" className="text-[13px] text-red-700">{nameProblem}</p>}
             </div>
-            <div className="flex flex-col gap-1.5">
-              <span id="np-loc" className="text-sm font-medium">Location</span>
-              <div className="flex h-10 items-center gap-2.5 rounded-md border border-[#E4E4E2] pl-3 pr-1">
-                <Folder aria-hidden className="size-4 text-zinc-600" />
-                <span className={`flex-1 truncate text-[15px] ${parent ? "" : "text-zinc-500"}`}>{parent ? parent.name : "No folder chosen"}</span>
-                <Button type="button" variant="outline" size="sm" className="h-[30px]" aria-describedby="np-loc" onClick={choose}>{parent ? "Change" : "Choose"}</Button>
+            {local && (
+              <fieldset className="flex flex-col gap-1.5">
+                <legend className="pb-1.5 text-[13px] font-medium">Save in</legend>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {option("local", <Monitor aria-hidden className="size-[15px]" />, "This computer", "A folder you choose")}
+                  {option("drive", <DriveLogo size={15} />, "Google Drive", connected ? "Open it on any device" : "Not connected")}
+                </div>
+              </fieldset>
+            )}
+            {toDrive && !connected ? (
+              <div className="flex items-center gap-3.5 rounded-[10px] border border-[#E4E4E2] bg-[#FAFAF9] p-3.5">
+                <p className="flex-1 text-[13px] leading-normal text-zinc-700">Connect Google Drive to create the project there. Google asks you to sign in, then brings you back here.</p>
+                <Button type="button" className="h-9 flex-none text-[13px]" onClick={signIn}>Connect Google Drive</Button>
               </div>
-            </div>
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                <span id="np-loc" className="text-sm font-medium">Location</span>
+                {toDrive ? (
+                  <div className="flex h-10 items-center gap-2.5 rounded-md border border-[#E4E4E2] bg-[#FAFAF9] px-3">
+                    <DriveLogo size={16} />
+                    <span className="flex-1 truncate text-[15px]">My Drive</span>
+                  </div>
+                ) : (
+                  <div className="flex h-10 items-center gap-2.5 rounded-md border border-[#E4E4E2] pl-3 pr-1">
+                    <Folder aria-hidden className="size-4 text-zinc-600" />
+                    <span className={`flex-1 truncate text-[15px] ${parent ? "" : "text-zinc-500"}`}>{parent ? parent.name : "No folder chosen"}</span>
+                    <Button type="button" variant="outline" size="sm" className="h-[30px]" aria-describedby="np-loc" onClick={choose}>{parent ? "Change" : "Choose"}</Button>
+                  </div>
+                )}
+              </div>
+            )}
             {tree && (
               <div className="flex flex-col gap-2 rounded-[10px] border border-[#EDEDEB] bg-[#FAFAF9] px-3.5 py-3">
                 <span className="text-xs font-semibold text-zinc-600">Will be created</span>
@@ -379,39 +686,10 @@ function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; on
           </div>
           <DialogFooter className="border-t border-[#EDEDEB] bg-[#FAFAF9] px-6 py-3.5">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={busy || !parent || !trimmed || !!invalid}>{busy ? "Creating…" : "Create project"}</Button>
+            <Button type="submit" disabled={busy || !trimmed || !!nameProblem || (toDrive ? !connected : !parent)}>{busy ? "Creating…" : "Create project"}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
-  );
-}
-
-function Unsupported() {
-  const browsers = ["Google Chrome", "Microsoft Edge", "Opera, Vivaldi and Arc"];
-  return (
-    <main className="mx-auto max-w-[520px] px-6 py-18">
-      <div className="overflow-hidden rounded-[14px] border border-[#E8E8E6] bg-white shadow-[0_1px_2px_rgba(16,16,20,0.04),0_8px_24px_rgba(16,16,20,0.05)]">
-        <div className="flex flex-col gap-4 px-7 pb-6 pt-7">
-          <div className="flex size-10 items-center justify-center rounded-[10px] border border-amber-200 bg-yellow-50 text-yellow-800"><Monitor aria-hidden className="size-5" /></div>
-          <div className="flex flex-col gap-2">
-            <h1 className="text-[22px] font-semibold tracking-tight">Open Initial Draft in a desktop browser</h1>
-            <p className="text-[15px] leading-relaxed text-zinc-600">Initial Draft saves your work straight into a folder on your computer. This browser can&apos;t open folders yet.</p>
-          </div>
-        </div>
-        <div className="px-7 pb-6">
-          <h2 className="mb-2.5 text-xs font-semibold text-zinc-600">Works in</h2>
-          <ul className="rounded-[10px] border border-[#EDEDEB]">
-            {browsers.map((b) => (
-              <li key={b} className="flex items-center gap-2.5 border-b border-[#EDEDEB] px-3.5 py-2.5 text-sm last:border-b-0"><Check aria-hidden className="size-4 text-green-700" strokeWidth={2.4} />{b}</li>
-            ))}
-          </ul>
-        </div>
-        <div className="flex flex-col gap-1.5 border-t border-[#EDEDEB] bg-[#FAFAF9] px-7 py-4 text-[13px] leading-normal text-zinc-600">
-          <p>Using Brave? Turn on File System Access in brave://flags, then reload.</p>
-          <p>Firefox, Safari, iPhone, iPad and Android will work once Google Drive support is added.</p>
-        </div>
-      </div>
-    </main>
   );
 }

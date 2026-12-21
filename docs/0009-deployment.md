@@ -20,9 +20,9 @@ The app is a static export (decision 0002-5). It needs a public URL, and a deplo
 - A URL that matches no file gets `404.html` with status 404 (`not_found_handling: "404-page"`).
 - `public/_headers` is copied to `out/` by the build, and Cloudflare applies it to static assets, not to answers from the Worker script. `pnpm build` runs `next build` and then `scripts/csp-headers.mjs`, which writes the inline script hashes into `out/_headers` (decision 0002-5). Deploy only an `out/` made by `pnpm build`: after `next build` alone, `out/_headers` still has the `SCRIPT_HASHES` placeholder, and the pages' inline scripts are blocked.
 - `wrangler` is a dev dependency, so the lockfile pins the version that deploys.
-- The app is served at `theinitialdraft.com`, a custom domain set in `wrangler.jsonc`. Cloudflare creates the DNS record and the certificate on deploy. The `theinitialdraft.com` zone is in the same Cloudflare account.
+- The app is served at `theinitialdraft.com`, a custom domain set in `wrangler.jsonc`. Cloudflare creates the DNS record and the certificate on deploy. The `theinitialdraft.com` zone is in the same Cloudflare account. In CI, `wrangler deploy` does not ask before it replaces an existing DNS record on the hostname or takes the hostname from another Worker.
 - The `workers.dev` URL and preview URLs are off, so the live app has one origin. Storage is per origin (decision 0002-4 note), and a second URL would have its own recent list and drafts.
-- Until 2026-12-21 the app was at `initial-draft.sugan.xyz`. That address is no longer served. The recent list and drafts kept in the browser there did not move; project folders are not affected.
+- Until 2026-12-21 the app was at `initial-draft.sugan.xyz`. `wrangler.jsonc` no longer lists that address. After the first deploy to the new domain, check in the Cloudflare dashboard that it is detached from the Worker. The recent list and drafts kept in the browser there did not move; project folders are not affected.
 - `www.theinitialdraft.com` is not set up.
 
 ### 2. GitHub Actions deploys `master` to the live site and `dev` to the staging site
@@ -35,11 +35,11 @@ One workflow, `.github/workflows/deploy.yml`.
 - `dev` stays the branch that work merges into. Merging `dev` into `master` is the release.
 - Why not Cloudflare's own Git build: lint and build already run in GitHub for pull requests, and one place for both is easier to follow.
 - No preview deployment per pull request. Each preview would be a new origin with an empty recent list, and pull requests from forks cannot read the secrets.
-- Two deployments of the same branch never run at the same time. A newer push waits for the running one.
+- Two deployments of the same branch never run at the same time. A newer push waits for the running one and replaces a push that is still waiting. `master` and `dev` can deploy at the same time.
 
 ### 3. Credentials are GitHub repository secrets
 
-- `CLOUDFLARE_API_TOKEN`: a Cloudflare API token made from the "Edit Cloudflare Workers" template, limited to the one account, with only: Workers Scripts edit, Account Settings read, Workers Routes edit on the zone, User Details read, Memberships read.
+- `CLOUDFLARE_API_TOKEN`: a Cloudflare API token made from the "Edit Cloudflare Workers" template, limited to the one account, with only: Workers Scripts edit, Account Settings read, Workers Routes edit on the `theinitialdraft.com` zone, User Details read, Memberships read.
 - `CLOUDFLARE_ACCOUNT_ID`: the account the Worker belongs to.
 - `GOOGLE_CLIENT_SECRET` and `COOKIE_KEY`: the Worker secrets for Google sign-in (decision 0010-5). The deploy step passes them to `wrangler deploy --secrets-file`, which uploads them with the new version and keeps secrets it is not given. When a repository secret is empty or missing, it is left out of the file, the Worker keeps its earlier value, and with no value at all the sign-in endpoints answer 503.
 - `STAGING_COOKIE_KEY`: the cookie key of the staging Worker (decision 4). The staging deploy uses it in place of `COOKIE_KEY`, and never falls back to the live key.

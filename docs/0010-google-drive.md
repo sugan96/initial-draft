@@ -70,7 +70,7 @@ Decision 0002 had no backend. This decision adds one, as small as it can be.
 ### 5. Cost stays at zero
 
 - Drive API: Standard Tier, no charge. No billing account is linked to the Google Cloud project, so nothing can be billed.
-- Worker script: runs for `/api/auth/*`, about one request per writer per hour, and for the rare request for a missing file that is not a page navigation. The Cloudflare free plan allows 100,000 per day. Over the limit the requests fail; they are not billed.
+- Worker script: runs for `/api/auth/*`, about one request per writer per hour, and for the rare request for a missing file that is not a page navigation. The Cloudflare free plan allows 100,000 per day for the account, shared by the live and staging Workers. Over the limit the requests fail; they are not billed.
 - Static files stay free and unmetered (decision 0009).
 - Secrets: `GOOGLE_CLIENT_SECRET` and `COOKIE_KEY` are GitHub repository secrets, and the deploy workflow sets them on the Worker. The staging Worker gets `STAGING_COOKIE_KEY` as its cookie key (decision 0009-4). `GOOGLE_CLIENT_ID` is public and lives in `wrangler.jsonc`.
 - The Google client lists three callback URLs: `https://theinitialdraft.com/api/auth/callback`, `https://dev.theinitialdraft.com/api/auth/callback` and `http://localhost:8787/api/auth/callback`.

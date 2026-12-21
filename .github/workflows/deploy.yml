@@ -40,9 +40,9 @@ jobs:
           trap 'rm -f "$secrets"' EXIT
           if [ "$GITHUB_REF_NAME" = "master" ]; then
             target="--env="
-            export WORKER_COOKIE_KEY="$COOKIE_KEY"
+            export WORKER_COOKIE_KEY="$LIVE_COOKIE_KEY"
           else
-            target="--env staging"
+            target="--env=staging"
             export WORKER_COOKIE_KEY="$STAGING_COOKIE_KEY"
           fi
           node -e '
@@ -52,13 +52,15 @@ jobs:
             if (Object.keys(out).length) require("fs").writeFileSync(process.argv[1], JSON.stringify(out));
           ' "$secrets"
           if [ -s "$secrets" ]; then
-            pnpm exec wrangler deploy $target --secrets-file "$secrets"
+            pnpm exec wrangler deploy "$target" --secrets-file "$secrets"
           else
-            pnpm exec wrangler deploy $target
+            pnpm exec wrangler deploy "$target"
           fi
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          COOKIE_KEY: ${{ secrets.COOKIE_KEY }}
+          # Not named COOKIE_KEY: wrangler lets a process variable of a secret's name
+          # override a dotenv secrets file, so the staging deploy must not carry it.
+          LIVE_COOKIE_KEY: ${{ secrets.COOKIE_KEY }}
           STAGING_COOKIE_KEY: ${{ secrets.STAGING_COOKIE_KEY }}

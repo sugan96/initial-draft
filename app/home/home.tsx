@@ -596,6 +596,7 @@ function Empty({ onNew, onOpen }: { onNew: () => void; onOpen: () => void }) {
       <div className="flex flex-wrap justify-center gap-2.5">
         <Button className="h-11 px-[18px] text-[15px]" onClick={onNew}><Plus aria-hidden />New project</Button>
         <Button variant="outline" className="h-11 px-4 text-[15px]" onClick={onOpen}><Folder aria-hidden />Open existing folder</Button>
+        <SignInButton variant="outline" className="h-11 px-4 text-[15px]"><DriveLogo size={16} />Connect Google Drive</SignInButton>
       </div>
       <ul className="mt-2 grid w-full grid-cols-1 gap-4 border-t border-[#EBEBE9] pt-5 text-left sm:grid-cols-3">
         {points.map(({ icon: Icon, title, text }) => (

@@ -35,6 +35,8 @@ yarn-error.log*
 # Worker secrets for wrangler dev (docs/0010-google-drive.md decision 7)
 .dev.vars*
 !.dev.vars.example
+# wrangler dev local state
+/.wrangler/
 
 # vercel
 .vercel

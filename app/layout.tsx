@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import localFont from "next/font/local";
 import { Inter } from "next/font/google";
 import "./globals.css";
@@ -16,6 +17,12 @@ const courierPrime = localFont({
   ],
   variable: "--font-script",
 });
+
+// The icons come from app/icon.svg, app/favicon.ico and app/apple-icon.png (docs/0005-ui-components.md).
+export const metadata: Metadata = {
+  title: "Initial Draft",
+  description: "A screenplay editor for movie scripts that runs in your browser and keeps your files in your own storage.",
+};
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (

@@ -3,23 +3,30 @@
 // Project screen: script list, editor, autosave with conflict check (docs/0002-storage-byos.md decision 3,
 // docs/0003-project-format.md decision 1). Design: docs/design/project/.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Check, ChevronDown, ChevronLeft, Download, FileText, MoreHorizontal, Pencil, Plus, Trash2, X } from "lucide-react";
+import { AlertTriangle, Check, CloudOff, ChevronDown, ChevronLeft, Download, FileText, MoreHorizontal, Pencil, Plus, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DriveLogo } from "@/components/drive-logo";
+import { Bar, BusyButton, Hidden, SignInButton, Spinner, useShown } from "@/components/loading";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import Editor from "../editor/editor";
+import { PageSkeleton } from "../editor/page-skeleton";
 import { renameCharacter, speakers, type Paper } from "../editor/screenplay";
-import { readPaper, writePaper } from "../home/project";
+import { writePaper } from "../home/project";
 import { cast, parseCharacter, slug, withName, writeCharacter } from "./character";
 import { CharacterSheet, initialMode, type Mode, ModeSwitch, type Rename } from "./character-sheet";
 import { deleteDraft, findDraft, putDraft } from "./drafts";
 import { exportPdf } from "./pdf";
-import { ConflictError, readFile, saveCopy, saveFile } from "./save";
+import { saveCopy } from "./save";
 import { byName, scriptNameError } from "./scripts";
+import { SignedOutError } from "../storage/google";
+import { AlreadyExistsError, ConflictError, type Entry, NotFoundError, type Project, split } from "../storage/storage";
 
-type Status = "saved" | "unsaved" | "saving" | "conflict" | "error";
-type Doc = { handle: FileSystemFileHandle; name: string; text: string; key: number };
-type CharacterFile = { handle: FileSystemFileHandle; name: string };
+// "signed-out": the Google sign-in ended, so a Drive project cannot save (docs/0010-google-drive.md decision 7).
+type Status = "saved" | "unsaved" | "saving" | "conflict" | "error" | "signed-out";
+// Files are named by path inside the project (docs/0010-google-drive.md decision 1).
+type Doc = { path: string; name: string; text: string; key: number };
+type CharacterFile = { path: string; name: string };
 
 const SCRIPT_FONT = "font-[family-name:var(--font-script)]";
 const SAVE_DELAY_MS = 1000;
@@ -29,41 +36,30 @@ const STATUS: Record<Status, { label: string; dot: string; pill: string }> = {
   saving: { label: "Saving…", dot: "bg-zinc-400", pill: "bg-[#F4F4F2] text-zinc-700" },
   conflict: { label: "Not saved", dot: "bg-red-600", pill: "bg-red-50 text-red-800" },
   error: { label: "Save failed", dot: "bg-red-600", pill: "bg-red-50 text-red-800" },
+  "signed-out": { label: "Not saved", dot: "bg-red-600", pill: "bg-red-50 text-red-800" },
 };
 const PAPER_LABEL: Record<Paper, string> = { a4: "A4", letter: "US Letter" };
 
-async function listScripts(dir: FileSystemDirectoryHandle): Promise<{ folder: FileSystemDirectoryHandle; files: FileSystemFileHandle[] }> {
-  const folder = await dir.getDirectoryHandle("scripts", { create: true });
-  const files: FileSystemFileHandle[] = [];
-  for await (const h of folder.values()) if (h.kind === "file" && h.name.endsWith(".fountain")) files.push(h as FileSystemFileHandle);
-  files.sort((a, b) => byName(title(a), title(b)));
-  return { folder, files };
-}
+const scriptPath = (file: string) => `scripts/${file}`;
 
-// Writes `text` under `to` and removes `from` (docs/0006-script-management.md decision 3).
-// A change of case only is the same file on macOS and Windows, so it goes through a temporary name.
-async function moveFile(folder: FileSystemDirectoryHandle, from: string, to: string, text: string): Promise<FileSystemFileHandle> {
-  if (from.toLowerCase() === to.toLowerCase()) {
-    const tmp = `${to}.renaming`;
-    await saveFile(await folder.getFileHandle(tmp, { create: true }), text, null);
-    await folder.removeEntry(from);
-    from = tmp;
-  }
-  const handle = await folder.getFileHandle(to, { create: true });
-  await saveFile(handle, text, null);
-  await folder.removeEntry(from);
-  return handle;
+async function listScripts(project: Project): Promise<Entry[]> {
+  const files = (await project.list("scripts")).filter((e) => e.name.endsWith(".fountain"));
+  return files.sort((a, b) => byName(title(a.name), title(b.name)));
 }
 
 // Name field for a new script or a rename (docs/0006-script-management.md decisions 2 and 3).
 // `character`: a character name, shown in the script font and in capitals, without the file icon (docs/0004-character-sheet.md decision 8).
-function NameField({ initial, label, hint, error, character = false, onSubmit, onCancel }: { initial: string; label: string; hint: string; error: string | null; character?: boolean; onSubmit: (name: string) => void; onCancel: () => void }) {
+// `busy`: the name was entered and the script is being created or renamed; it holds the text to show.
+function NameField({ initial, label, hint, error, busy, character = false, onSubmit, onCancel }: { initial: string; label: string; hint: string; error: string | null; busy?: string; character?: boolean; onSubmit: (name: string) => void; onCancel: () => void }) {
+  const shown = useShown(!!busy);
   return (
     <div className="flex flex-col gap-1.5 pb-1.5">
       <div className={`flex h-[34px] items-center gap-2 rounded-[7px] border bg-white px-2 ${error ? "border-red-600 shadow-[0_0_0_3px_rgba(220,38,38,0.12)]" : "border-zinc-400 shadow-[0_0_0_3px_rgba(24,24,27,0.08)]"}`}>
         {!character && <FileText aria-hidden className="size-[15px] flex-none text-zinc-500" />}
         <input
           autoFocus
+          readOnly={!!busy}
+          aria-busy={!!busy || undefined}
           aria-label={label}
           defaultValue={initial}
           aria-invalid={!!error}
@@ -76,42 +72,60 @@ function NameField({ initial, label, hint, error, character = false, onSubmit, o
           onBlur={(e) => onSubmit(e.currentTarget.value)}
           className={`min-w-0 flex-1 bg-transparent text-[13px] text-zinc-900 outline-none ${character ? `${SCRIPT_FONT} uppercase` : ""}`}
         />
+        {shown && <Spinner className="size-3.5 flex-none text-zinc-500" />}
       </div>
       {error && <p id="script-name-error" className="px-2 text-xs text-red-700">{error}</p>}
-      <p className="px-2 text-[11px] text-zinc-500">{hint}</p>
+      <p className="px-2 text-[11px] text-zinc-500">{shown && busy ? busy : hint}</p>
     </div>
   );
 }
 
-async function mostRecent(files: FileSystemFileHandle[]): Promise<FileSystemFileHandle | undefined> {
-  const times = await Promise.all(files.map(async (f) => (await f.getFile()).lastModified));
-  return files[times.indexOf(Math.max(...times))];
+// A character sheet while it loads (docs/design/project/loading-states.html).
+function SheetSkeleton() {
+  return (
+    <div className="mx-auto flex w-full max-w-[720px] flex-col gap-3 px-4 pb-20 pt-10">
+      <div className="mb-2 flex flex-col gap-3.5 rounded-xl border border-[#E4E4E2] bg-white p-7 shadow-[0_1px_2px_rgba(16,16,20,0.04)]">
+        <Bar color="bg-[#E4E4E2]" className="h-6 w-40 rounded-[5px]" />
+        <Bar className="h-2.5 w-full" />
+        <Bar className="h-2.5 w-[70%]" />
+      </div>
+    </div>
+  );
 }
 
-const title = (h: FileSystemFileHandle) => h.name.replace(/\.(fountain|md)$/, "");
-const isSheet = (h: FileSystemFileHandle) => h.name.endsWith(".md");
+// Sidebar rows while a list loads, as tall as the rows they stand for.
+function RowsSkeleton({ widths, icon }: { widths: number[]; icon: boolean }) {
+  return widths.map((w) => (
+    <div key={w} className={`flex items-center gap-2 px-2 ${icon ? "h-[34px]" : "h-8"}`}>
+      {icon && <Bar className="size-[15px]" />}
+      <Bar className="h-2" style={{ width: w }} />
+    </div>
+  ));
+}
+
+function mostRecent(files: Entry[]): string | undefined {
+  const times = files.map((f) => f.modified);
+  const file = files[times.indexOf(Math.max(...times))];
+  return file && scriptPath(file.name);
+}
+
+const title = (path: string) => split(path)[1].replace(/\.(fountain|md)$/, "");
+const isSheet = (path: string) => path.endsWith(".md");
 // The name: field is the identity (docs/0003-project-format.md decision 3); the filename is a fallback.
-const characterName = (h: FileSystemFileHandle, text: string) => parseCharacter(text).front.name?.trim() || title(h);
+const characterName = (path: string, text: string) => parseCharacter(text).front.name?.trim() || title(path);
 
-async function listCharacters(dir: FileSystemDirectoryHandle): Promise<CharacterFile[]> {
-  const folder = await dir.getDirectoryHandle("characters", { create: true });
-  const files: CharacterFile[] = [];
-  for await (const h of folder.values()) {
-    if (h.kind !== "file" || !h.name.endsWith(".md")) continue;
-    const handle = h as FileSystemFileHandle;
-    files.push({ handle, name: characterName(handle, (await readFile(handle)).text) });
-  }
-  return files.sort((a, b) => a.name.localeCompare(b.name));
+const byCharacter = (a: CharacterFile, b: CharacterFile) => a.name.localeCompare(b.name);
+
+// Reads the listed sheets at the same time (docs/0010-google-drive.md decision 9).
+async function readCharacters(project: Project, entries: Entry[]): Promise<CharacterFile[]> {
+  const paths = entries.filter((e) => e.name.endsWith(".md")).map((e) => `characters/${e.name}`);
+  const files = await Promise.all(paths.map(async (path) => ({ path, name: characterName(path, (await project.read(path)).text) })));
+  return files.sort(byCharacter);
 }
 
-async function exists(folder: FileSystemDirectoryHandle, name: string): Promise<boolean> {
-  try {
-    await folder.getFileHandle(name);
-    return true;
-  } catch (e) {
-    if ((e as DOMException).name === "NotFoundError") return false;
-    throw e;
-  }
+async function exists(project: Project, path: string): Promise<boolean> {
+  const [folder, name] = split(path);
+  return (await project.list(folder)).some((e) => e.name === name);
 }
 
 // What the undo bar needs to put a rename back (decision 0004-6). Kept in memory only.
@@ -119,16 +133,16 @@ type Undo = {
   from: string;
   to: string;
   changes: number;
-  /** Text before the rename, and lastModified after our write, per changed script. */
-  scripts: { handle: FileSystemFileHandle; text: string; lastModified: number }[];
-  sheet: FileSystemFileHandle;
+  /** Text before the rename, and the version after our write, per changed script. */
+  scripts: { path: string; text: string; version: string }[];
+  sheet: string;
 };
 
-// Names that speak in each script, keyed by script filename (decision 0004-5).
+// Names that speak in each script, keyed by script path (decision 0004-5).
 type Used = Record<string, string[]>;
-async function readSpeakers(files: FileSystemFileHandle[]): Promise<Used> {
-  const texts = await Promise.all(files.map(async (f) => (await readFile(f)).text));
-  return Object.fromEntries(files.map((f, i) => [f.name, speakers(texts[i])]));
+async function readSpeakers(project: Project, paths: string[]): Promise<Used> {
+  const texts = await Promise.all(paths.map(async (path) => (await project.read(path)).text));
+  return Object.fromEntries(paths.map((path, i) => [path, speakers(texts[i])]));
 }
 // Keeps the same object when nothing changed, so typing does not re-render the sidebar.
 const withSpeakers = (u: Used, file: string, text: string): Used => {
@@ -136,8 +150,10 @@ const withSpeakers = (u: Used, file: string, text: string): Used => {
   return u[file]?.join("\n") === names.join("\n") ? u : { ...u, [file]: names };
 };
 
-export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle; onClose: () => void }) {
-  const [scripts, setScripts] = useState<FileSystemFileHandle[]>([]);
+// `paper`: from project.json, which the home screen read to check the project (openProject). Undefined while the
+// home screen still checks it: the screen shows its skeleton and loads nothing yet.
+export function ProjectScreen({ project, paper: initialPaper, onClose }: { project: Project; paper?: Paper; onClose: () => void }) {
+  const [scripts, setScripts] = useState<Entry[]>([]);
   const [characters, setCharacters] = useState<CharacterFile[]>([]);
   const [used, setUsed] = useState<Used>({});
   const [undo, setUndo] = useState<Undo | null>(null);
@@ -145,36 +161,62 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
   const [mode, setMode] = useState<Mode>("view");
   const [status, setStatus] = useState<Status>("saved");
   const [error, setError] = useState<string | null>(null);
-  const [paper, setPaper] = useState<Paper>("a4");
+  const [chosen, setPaper] = useState<Paper | null>(null);
+  const paper = chosen ?? initialPaper ?? "a4";
   const [pages, setPages] = useState(0);
   const [ready, setReady] = useState(false); // script list loaded
-  // The open name field: file is null for a new script, else the script being renamed.
-  const [naming, setNaming] = useState<{ file: FileSystemFileHandle | null; error: string | null } | null>(null);
-  const [deleting, setDeleting] = useState<FileSystemFileHandle | null>(null);
+  const [castReady, setCastReady] = useState(false); // every sheet and every script's speakers read
+  // The open name field: file is null for a new script, else the path of the script being renamed.
+  const [naming, setNaming] = useState<{ file: string | null; error: string | null; busy?: string } | null>(null);
+  const [pending, setPending] = useState<string | null>(null); // path of the file being read to show
+  const [sheetBusy, setSheetBusy] = useState<string | null>(null); // name of the character sheet being created
+  const [deleting, setDeleting] = useState<string | null>(null); // script path
   const [adding, setAdding] = useState(false); // the new character name field is open
   const busy = useRef(false); // a create or rename is running
 
-  const folder = useRef<FileSystemDirectoryHandle | null>(null);
-  const current = useRef<FileSystemFileHandle | null>(null);
+  const current = useRef<string | null>(null); // path of the open file
   const text = useRef(""); // latest editor text
-  const base = useRef(0); // file lastModified at our last read or write
+  const base = useRef(""); // file version at our last read or write
   const dirty = useRef(false); // text not yet on disk
   const blocked = useRef(false); // conflict: autosave stopped for this file
   const timer = useRef<number | undefined>(undefined);
+  const signedOut = useRef(false); // autosave paused until the writer signs in again; edits go to the draft
+  const drive = project.kind === "drive";
+
+  // A sign-out shows the reconnect banner instead of an error. Returns true when it was one.
+  const lost = useCallback((e: unknown): boolean => {
+    if (!(e instanceof SignedOutError)) return false;
+    window.clearTimeout(timer.current);
+    signedOut.current = true;
+    setStatus("signed-out");
+    return true;
+  }, []);
 
   const fail = useCallback((e: unknown) => {
+    if (lost(e)) return;
     setStatus("error");
     setError((e as Error).message);
-  }, []);
+  }, [lost]);
+
+  // For actions other than saving the open file: show the message, or the reconnect banner.
+  const report = useCallback((e: unknown) => {
+    if (!lost(e)) setError((e as Error).message);
+  }, [lost]);
 
   // Load a script, restoring a draft of unsaved edits when one exists.
   // Returns true when a restored draft is waiting to be saved.
-  const show = useCallback(async (handle: FileSystemFileHandle): Promise<boolean> => {
+  const show = useCallback(async (path: string): Promise<boolean> => {
     window.clearTimeout(timer.current);
-    const disk = await readFile(handle);
-    const draft = await findDraft(handle);
-    current.current = handle;
-    base.current = disk.lastModified;
+    setPending(path);
+    let disk, draft;
+    try {
+      disk = await project.read(path);
+      draft = await findDraft(project.key, path);
+    } finally {
+      setPending(null);
+    }
+    current.current = path;
+    base.current = disk.version;
     dirty.current = false;
     blocked.current = false;
     let next: Status = "saved";
@@ -183,33 +225,33 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
       text.current = draft.text;
       dirty.current = true;
       // Disk unchanged since the draft started: the draft is simply newer. Otherwise both changed.
-      blocked.current = draft.base !== disk.lastModified;
+      blocked.current = draft.base !== disk.version;
       next = blocked.current ? "conflict" : "unsaved";
     }
-    const sheet = isSheet(handle);
+    const sheet = isSheet(path);
     if (sheet) setMode(initialMode(text.current));
-    else setUsed((u) => withSpeakers(u, handle.name, text.current));
-    setDoc({ handle, name: sheet ? characterName(handle, text.current) : title(handle), text: text.current, key: Date.now() });
-    setStatus(next);
+    else setUsed((u) => withSpeakers(u, path, text.current));
+    setDoc({ path, name: sheet ? characterName(path, text.current) : title(path), text: text.current, key: Date.now() });
+    setStatus(signedOut.current ? "signed-out" : next);
     setError(null);
-    return next === "unsaved";
-  }, []);
+    return next === "unsaved" && !signedOut.current;
+  }, [project]);
 
   const save = useCallback(async () => {
     window.clearTimeout(timer.current);
-    const handle = current.current;
-    if (!handle || !dirty.current || blocked.current) return;
+    const path = current.current;
+    if (!path || !dirty.current || blocked.current || signedOut.current) return;
     const snapshot = text.current;
     setStatus("saving");
     try {
-      base.current = await saveFile(handle, snapshot, base.current);
+      base.current = await project.write(path, snapshot, base.current);
       if (text.current !== snapshot) {
         // Edited during the save: onChange already set a new timer for the rest.
         setStatus("unsaved");
         return;
       }
       dirty.current = false;
-      await deleteDraft(handle);
+      await deleteDraft(project.key, path);
       setStatus("saved");
     } catch (e) {
       if (e instanceof ConflictError) {
@@ -217,17 +259,17 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
         setStatus("conflict");
       } else fail(e);
     }
-  }, [fail]);
+  }, [project, fail]);
 
   const onChange = (t: string) => {
-    const handle = current.current;
-    if (!handle) return;
+    const path = current.current;
+    if (!path) return;
     text.current = t;
     dirty.current = true;
-    putDraft(handle, t, base.current).catch(fail);
+    putDraft(project.key, path, t, base.current).catch(fail);
     // ponytail: re-parses the script on every keystroke, like the editor layout (1-2 ms for 80 pages).
-    if (!isSheet(handle)) setUsed((u) => withSpeakers(u, handle.name, t));
-    if (blocked.current) return;
+    if (!isSheet(path)) setUsed((u) => withSpeakers(u, path, t));
+    if (blocked.current || signedOut.current) return;
     setStatus("unsaved");
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(save, SAVE_DELAY_MS);
@@ -235,29 +277,43 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
 
   // On focus: reload a file changed on disk, or flag a conflict when we have unsaved edits.
   const check = useCallback(async () => {
-    const handle = current.current;
-    if (!handle || blocked.current) return;
-    if ((await handle.getFile()).lastModified === base.current) return;
+    const path = current.current;
+    if (!path || blocked.current || signedOut.current) return;
+    const [folder, name] = split(path);
+    const entry = (await project.list(folder)).find((e) => e.name === name);
+    if (!entry) throw new NotFoundError();
+    if (entry.version === base.current) return;
     if (dirty.current) {
       blocked.current = true;
       setStatus("conflict");
-    } else await show(handle);
-  }, [show]);
+    } else await show(path);
+  }, [project, show]);
+
+  // Lists the scripts and the sheets, then reads at the same time the file `pick` chooses, every other script
+  // for its speakers and every sheet for its name. The opened file shows as soon as it is read
+  // (docs/0010-google-drive.md decision 9). Returns true when a restored draft is waiting to be saved.
+  const load = useCallback(async (pick: (files: Entry[]) => string | undefined): Promise<boolean> => {
+    const [files, sheets] = await Promise.all([listScripts(project), project.list("characters")]);
+    setScripts(files);
+    setReady(true);
+    const path = pick(files);
+    const others = files.map((f) => scriptPath(f.name)).filter((p) => p !== path);
+    const [restored, u, cs] = await Promise.all([path ? show(path) : false, readSpeakers(project, others), readCharacters(project, sheets)]);
+    // show() already put the opened script's speakers in; scripts that are gone drop out.
+    setUsed((prev) => (path && prev[path] ? { ...u, [path]: prev[path] } : u));
+    setCharacters(cs);
+    setCastReady(true);
+    return restored;
+  }, [project, show]);
 
   useEffect(() => {
-    Promise.all([readPaper(dir), listScripts(dir), listCharacters(dir)])
-      .then(async ([p, { folder: f, files }, sheets]) => {
-        setPaper(p);
-        folder.current = f;
-        setScripts(files);
-        setCharacters(sheets);
-        setReady(true);
-        setUsed(await readSpeakers(files));
-        const first = await mostRecent(files);
-        if (first && (await show(first))) timer.current = window.setTimeout(save, SAVE_DELAY_MS);
+    if (!initialPaper) return;
+    load(mostRecent)
+      .then((restored) => {
+        if (restored) timer.current = window.setTimeout(save, SAVE_DELAY_MS);
       })
       .catch(fail);
-  }, [dir, show, save, fail]);
+  }, [initialPaper, load, save, fail]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -278,11 +334,11 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
     };
   }, [save, check, fail]);
 
-  const open = async (handle: FileSystemFileHandle) => {
+  const open = async (path: string) => {
     setUndo(null); // decision 0004-6: opening another document ends the undo
     await save();
     try {
-      if (await show(handle)) timer.current = window.setTimeout(save, SAVE_DELAY_MS);
+      if (await show(path)) timer.current = window.setTimeout(save, SAVE_DELAY_MS);
     } catch (e) {
       fail(e);
     }
@@ -297,7 +353,7 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
     const next = value as Paper;
     if (next === paper) return;
     try {
-      await writePaper(dir, next);
+      await writePaper(project, next);
       setPaper(next);
       // The editor rebuilds for the new paper; hand it the latest text, not the text it opened with.
       setDoc((d) => d && { ...d, text: text.current, key: Date.now() });
@@ -317,31 +373,32 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
 
   // Conflict choices (docs/0002-storage-byos.md decision 3).
   const loadDisk = async () => {
-    const handle = current.current!;
-    await deleteDraft(handle);
-    await show(handle);
+    const path = current.current!;
+    try {
+      await deleteDraft(project.key, path);
+      await show(path);
+    } catch (e) {
+      fail(e);
+    }
   };
   const keepMine = async () => {
-    const handle = current.current!;
+    const path = current.current!;
     blocked.current = false;
     try {
-      base.current = await saveFile(handle, text.current, null);
+      base.current = await project.write(path, text.current, null);
       dirty.current = false;
-      await deleteDraft(handle);
+      await deleteDraft(project.key, path);
       setStatus("saved");
     } catch (e) {
       fail(e);
     }
   };
   const keepCopy = async () => {
-    const handle = current.current!;
+    const path = current.current!;
     try {
-      await saveCopy(folder.current!, handle.name, text.current);
-      await deleteDraft(handle);
-      const { files } = await listScripts(dir);
-      setScripts(files);
-      setUsed(await readSpeakers(files));
-      await show(handle);
+      await saveCopy(project, path, text.current);
+      await deleteDraft(project.key, path);
+      await load(() => path);
     } catch (e) {
       fail(e);
     }
@@ -349,17 +406,20 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
 
   // Decision 0004-5: writes only `name:`; never overwrites a file with the same slug.
   const createSheet = async (name: string) => {
+    if (sheetBusy) return;
+    setSheetBusy(name);
     try {
-      const folder = await dir.getDirectoryHandle("characters", { create: true });
-      const file = `${slug(name)}.md`;
-      if (await exists(folder, file)) throw new Error(`Cannot create a sheet for ${name}: another character sheet already uses that file name.`);
-      const handle = await folder.getFileHandle(file, { create: true });
-      await saveFile(handle, writeCharacter({ front: { name }, description: "", sections: [] }), null);
-      setCharacters(await listCharacters(dir));
-      await open(handle);
+      const path = `characters/${slug(name)}.md`;
+      await project.create(path, writeCharacter({ front: { name }, description: "", sections: [] })).catch((e) => {
+        throw e instanceof AlreadyExistsError ? new Error(`Cannot create a sheet for ${name}: another character sheet already uses that file name.`) : e;
+      });
+      setCharacters((cs) => [...cs, { path, name }].sort(byCharacter));
+      await open(path);
     } catch (e) {
       // Not a save failure of the open document, so only show the message.
-      setError((e as Error).message);
+      report(e);
+    } finally {
+      setSheetBusy(null);
     }
   };
 
@@ -375,7 +435,7 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
     busy.current = true;
     try {
       const match = list.find((c) => c.name.toUpperCase() === name);
-      if (match?.file) await open(match.file.handle);
+      if (match?.file) await open(match.file.path);
       // A name already used in a script keeps the script's spelling, as Create sheet does.
       else await createSheet(match?.name ?? name);
     } finally {
@@ -384,25 +444,25 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
   };
 
   // Reload the lists and show the sheet in Edit, where rename and undo start.
-  const reopen = async (handle: FileSystemFileHandle) => {
-    const { files } = await listScripts(dir);
-    setScripts(files);
-    setUsed(await readSpeakers(files));
-    setCharacters(await listCharacters(dir));
-    await show(handle);
+  const reopen = async (path: string) => {
+    await load(() => path);
     setMode("edit");
   };
 
   // Project-wide rename from the sheet (docs/0004-character-sheet.md decision 6, docs/0001-screenplay-editor.md decision 2).
   const rename: Rename = async (to) => {
-    const handle = current.current!;
+    const path = current.current!;
     const from = doc!.name;
     if (!to) return "A character needs a name.";
-    const other = list.find((c) => c.name.toUpperCase() === to && c.file?.handle.name !== handle.name);
+    const other = list.find((c) => c.name.toUpperCase() === to && c.file?.path !== path);
     if (other) return `Another character is already called ${to}. Pick a different name, or press Esc to keep ${from}.`;
-    const folder = await dir.getDirectoryHandle("characters");
-    const file = `${slug(to)}.md`;
-    if (file !== handle.name && (await exists(folder, file))) return `Another file already uses the file name for ${to}. Pick a different name, or press Esc to keep ${from}.`;
+    const file = `characters/${slug(to)}.md`;
+    try {
+      if (file !== path && (await exists(project, file))) return `Another file already uses the file name for ${to}. Pick a different name, or press Esc to keep ${from}.`;
+    } catch (e) {
+      report(e);
+      return null;
+    }
     await save();
     if (dirty.current) return "Save this sheet before renaming it.";
 
@@ -410,23 +470,28 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
     const done: Undo["scripts"] = [];
     let changes = 0;
     try {
-      for (const script of (await listScripts(dir)).files) {
-        const disk = await readFile(script);
-        const r = renameCharacter(disk.text, from, to);
-        if (!r.changes) continue;
-        done.push({ handle: script, text: disk.text, lastModified: await saveFile(script, r.text, disk.lastModified) });
-        changes += r.changes;
-      }
-      const renamed = file === handle.name ? handle : await folder.getFileHandle(file, { create: true });
-      await saveFile(renamed, withName((await readFile(handle)).text, to), renamed === handle ? base.current : null);
-      if (renamed !== handle) await folder.removeEntry(handle.name);
-      setUndo({ from, to, changes, scripts: done, sheet: renamed });
-      await reopen(renamed);
+      // Every script is read, then every changed one written, at the same time (docs/0010-google-drive.md decision 9).
+      const paths = (await listScripts(project)).map((f) => scriptPath(f.name));
+      const disks = await Promise.all(paths.map((p) => project.read(p)));
+      const writes = await Promise.allSettled(
+        disks.map(async (disk, i) => {
+          const r = renameCharacter(disk.text, from, to);
+          if (!r.changes) return;
+          done.push({ path: paths[i], text: disk.text, version: await project.write(paths[i], r.text, disk.version) });
+          changes += r.changes;
+        }),
+      );
+      const failed = writes.find((w) => w.status === "rejected");
+      if (failed) throw failed.reason;
+      await project.write(file, withName((await project.read(path)).text, to), file === path ? base.current : null);
+      if (file !== path) await project.remove(path);
+      setUndo({ from, to, changes, scripts: done, sheet: file });
+      await reopen(file);
     } catch (e) {
       // Decision 0004-6: stop, name what changed, and let the undo bar put it back.
-      const changed = done.map((d) => title(d.handle)).join(", ") || "none";
-      setUndo({ from, to, changes, scripts: done, sheet: handle });
-      setError(`Rename stopped: ${(e as Error).message} Scripts already changed: ${changed}. Use Undo to put them back.`);
+      const changed = done.map((d) => title(d.path)).join(", ") || "none";
+      setUndo({ from, to, changes, scripts: done, sheet: path });
+      if (!lost(e)) setError(`Rename stopped: ${(e as Error).message} Scripts already changed: ${changed}. Use Undo to put them back.`);
     }
     return null;
   };
@@ -438,37 +503,28 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
     await save();
     const skipped: string[] = [];
     try {
-      for (const s of u.scripts) {
-        try {
-          await saveFile(s.handle, s.text, s.lastModified);
-        } catch (e) {
-          if (!(e instanceof ConflictError)) throw e;
-          skipped.push(title(s.handle));
-        }
-      }
+      const writes = await Promise.allSettled(u.scripts.map((s) => project.write(s.path, s.text, s.version)));
+      writes.forEach((w, i) => {
+        if (w.status === "fulfilled") return;
+        if (!(w.reason instanceof ConflictError)) throw w.reason;
+        skipped.push(title(u.scripts[i].path));
+      });
       // The sheet keeps edits made since the rename; only its name goes back.
-      const folder = await dir.getDirectoryHandle("characters");
-      const file = `${slug(u.from)}.md`;
-      const sheetText = withName((await readFile(u.sheet)).text, u.from);
+      const file = `characters/${slug(u.from)}.md`;
+      const sheetText = withName((await project.read(u.sheet)).text, u.from);
       let back = u.sheet;
-      if (file === u.sheet.name) await saveFile(u.sheet, sheetText, null);
-      else if (await exists(folder, file)) skipped.push(`the sheet (another file is called ${u.from})`);
+      if (file === u.sheet) await project.write(u.sheet, sheetText, null);
+      else if (await exists(project, file)) skipped.push(`the sheet (another file is called ${u.from})`);
       else {
-        back = await folder.getFileHandle(file, { create: true });
-        await saveFile(back, sheetText, null);
-        await folder.removeEntry(u.sheet.name);
+        back = file;
+        await project.write(file, sheetText, null);
+        await project.remove(u.sheet);
       }
       await reopen(back);
       if (skipped.length) setError(`Undo skipped files that changed since the rename: ${skipped.join(", ")}.`);
     } catch (e) {
-      setError(`Undo stopped: ${(e as Error).message}`);
+      if (!lost(e)) setError(`Undo stopped: ${(e as Error).message}`);
     }
-  };
-  const reloadScripts = async () => {
-    const { files } = await listScripts(dir);
-    setScripts(files);
-    setUsed(await readSpeakers(files));
-    return files;
   };
 
   // New script or rename from the name field (docs/0006-script-management.md decisions 2 and 3).
@@ -478,41 +534,46 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
     const name = raw.trim();
     if (!name || (from && name === title(from))) return setNaming(null);
     busy.current = true;
+    setNaming({ file: from, error: null, busy: from ? "Renaming…" : "Creating…" });
     try {
-      const { folder: scriptsDir, files } = await listScripts(dir);
-      const bad = scriptNameError(name, files.filter((h) => h.name !== from?.name).map(title));
+      // The list on screen catches most names in use; create and rename refuse the rest.
+      const bad = scriptNameError(name, scripts.filter((f) => scriptPath(f.name) !== from).map((f) => title(f.name)));
       if (bad) return setNaming({ file: from, error: bad });
-      const file = `${name}.fountain`;
+      const path = scriptPath(`${name}.fountain`);
       if (!from) {
-        const handle = await scriptsDir.getFileHandle(file, { create: true });
+        await project.create(path, "");
         setNaming(null);
-        await reloadScripts();
-        await open(handle);
+        setScripts(await listScripts(project));
+        setUsed((u) => ({ ...u, [path]: [] }));
+        await open(path);
         return;
       }
-      const wasOpen = current.current?.name === from.name;
+      const wasOpen = current.current === from;
       if (wasOpen) await save();
       // A draft means edits not on disk yet (a conflict, or left from an earlier session).
-      if (await findDraft(from)) return setNaming({ file: from, error: `${title(from)} has unsaved edits. Open it and save them before renaming.` });
-      setUndo(null); // a character rename undo holds the old script handles
-      const moved = await moveFile(scriptsDir, from.name, file, (await readFile(from)).text);
+      if (await findDraft(project.key, from)) return setNaming({ file: from, error: `${title(from)} has unsaved edits. Open it and save them before renaming.` });
+      setUndo(null); // a character rename undo holds the old script paths
+      await project.rename(from, path);
       setNaming(null);
-      await reloadScripts();
-      if (wasOpen) await show(moved);
+      setScripts(await listScripts(project));
+      // The text is the same, so its speakers are too.
+      setUsed(({ [from]: names = [], ...rest }) => ({ ...rest, [path]: names }));
+      if (wasOpen) await show(path);
     } catch (e) {
+      if (e instanceof AlreadyExistsError) return setNaming({ file: from, error: `A script called ${name} already exists.` });
       setNaming(null);
-      setError((e as Error).message);
+      report(e);
     } finally {
       busy.current = false;
     }
   };
 
   // Delete after the confirm dialog (docs/0006-script-management.md decision 4).
+  // The dialog stays open, with "Deleting…" on its button, until the file is gone.
   const deleteScript = async () => {
-    const handle = deleting!;
-    setDeleting(null);
+    const path = deleting!;
     setUndo(null);
-    const wasOpen = current.current?.name === handle.name;
+    const wasOpen = current.current === path;
     if (wasOpen) {
       window.clearTimeout(timer.current);
       current.current = null;
@@ -521,18 +582,34 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
       setStatus("saved");
     }
     try {
-      await deleteDraft(handle);
-      await folder.current!.removeEntry(handle.name);
-      const next = await mostRecent(await reloadScripts());
+      await deleteDraft(project.key, path);
+      await project.remove(path);
+      setDeleting(null);
+      const files = await listScripts(project);
+      setScripts(files);
+      setUsed((u) => {
+        const rest = { ...u };
+        delete rest[path];
+        return rest;
+      });
+      const next = mostRecent(files);
       if (wasOpen && next) await open(next);
     } catch (e) {
-      setError((e as Error).message);
+      setDeleting(null);
+      report(e);
     }
   };
 
+  // Loading indicators (docs/0010-google-drive.md decision 9). Before the scripts list is read, the paper is loading too.
+  const checking = initialPaper === undefined;
+  const pageShown = useShown(pending !== null || !ready, checking);
+  const scriptsShown = useShown(!ready, checking);
+  const castShown = useShown(!castReady, checking);
+  const sheetShown = useShown(sheetBusy !== null);
+  const loadingSheet = pending ? isSheet(pending) : !!doc && isSheet(doc.path);
   const s = STATUS[status];
-  const unsavedName = status === "conflict" || status === "error" ? doc?.handle.name : undefined;
-  const sheet = doc ? isSheet(doc.handle) : false;
+  const unsavedPath = status === "conflict" || status === "error" || status === "signed-out" ? doc?.path : undefined;
+  const sheet = doc ? isSheet(doc.path) : false;
   const navItem = (active: boolean) =>
     `flex cursor-pointer items-center gap-2 rounded-[7px] px-2 text-left text-[13px] ${active ? "bg-white font-medium text-zinc-900 shadow-[0_0_0_1px_#E4E4E2,0_1px_2px_rgba(16,16,20,0.04)]" : "text-zinc-700 hover:bg-white"}`;
 
@@ -542,7 +619,12 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
         <div className="flex min-w-0 items-center gap-1.5">
           <Button variant="ghost" size="sm" className="text-zinc-600" onClick={back}><ChevronLeft aria-hidden />Projects</Button>
           <span aria-hidden className="text-[#D4D4D1]">/</span>
-          <span className={`${SCRIPT_FONT} truncate px-1.5 text-sm font-bold`}>{dir.name}</span>
+          <span className={`${SCRIPT_FONT} truncate px-1.5 text-sm font-bold`}>{project.name}</span>
+          {drive && (
+            <span title="This project saves to Google Drive" className="mr-1 inline-flex h-[22px] flex-none items-center gap-[5px] rounded-full bg-[#F4F4F2] px-2 text-xs font-medium text-zinc-600">
+              <DriveLogo size={13} />Google Drive
+            </span>
+          )}
           {doc && (
             <>
               <span aria-hidden className="text-[#D4D4D1]">/</span>
@@ -591,17 +673,29 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
         </div>
       </header>
 
+      {status === "signed-out" && (
+        <div role="alert" className="flex flex-none flex-wrap items-center gap-x-4 gap-y-3 border-b border-amber-200 bg-amber-50 py-3 pl-5 pr-4">
+          <div className="flex min-w-[320px] flex-1 items-start gap-2.5">
+            <CloudOff aria-hidden className="mt-px size-[18px] flex-none text-amber-700" />
+            <div className="flex flex-col gap-0.5 text-[13px]">
+              <span className="font-semibold text-amber-950">Reconnect to Google Drive to keep saving.</span>
+              <span className="text-amber-800">Your changes are kept on this device until then.</span>
+            </div>
+          </div>
+          <SignInButton size="sm">Reconnect</SignInButton>
+        </div>
+      )}
       {status === "conflict" && doc && (
         <div role="alert" className="flex flex-none flex-wrap items-center gap-x-4 gap-y-3 border-b border-amber-200 bg-amber-50 py-3 pl-5 pr-4">
           <div className="flex min-w-[320px] flex-1 items-start gap-2.5">
             <AlertTriangle aria-hidden className="mt-px size-[18px] flex-none text-amber-700" />
             <div className="flex flex-col gap-0.5 text-[13px]">
-              <span className="font-semibold text-amber-950">{doc.name} changed on disk</span>
+              <span className="font-semibold text-amber-950">{doc.name} changed {drive ? "in Google Drive" : "on disk"}</span>
               <span className="text-amber-800">Another device or app saved this {sheet ? "character sheet" : "script"} while you had unsaved edits. Autosave is paused until you choose.</span>
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" onClick={loadDisk}>Load disk version</Button>
+            <Button size="sm" variant="outline" onClick={loadDisk}>{drive ? "Load Google Drive version" : "Load disk version"}</Button>
             {/* A copy of a sheet would repeat its name, and names are unique (docs/0003-project-format.md decision 3). */}
             {!sheet && <Button size="sm" variant="outline" onClick={keepCopy}>Save mine as a copy</Button>}
             <Button size="sm" onClick={keepMine}>Keep mine</Button>
@@ -635,19 +729,26 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
               </button>
             </div>
             {naming && !naming.file && (
-              <NameField initial="" label="New script name" hint="Enter to create · Esc to cancel" error={naming.error} onSubmit={submitName} onCancel={() => setNaming(null)} />
+              <NameField initial="" label="New script name" hint="Enter to create · Esc to cancel" error={naming.error} busy={naming.busy} onSubmit={submitName} onCancel={() => setNaming(null)} />
+            )}
+            {scriptsShown && (
+              <div aria-busy="true">
+                <Hidden>Loading scripts</Hidden>
+                <RowsSkeleton icon widths={[92, 128, 70]} />
+              </div>
             )}
             {scripts.map((f) => {
-              const name = title(f);
-              if (naming?.file?.name === f.name)
-                return <NameField key={f.name} initial={name} label={`Rename ${name}`} hint={`Enter to rename · Esc to keep ${name}`} error={naming.error} onSubmit={submitName} onCancel={() => setNaming(null)} />;
-              const active = doc?.handle.name === f.name;
+              const path = scriptPath(f.name);
+              const name = title(path);
+              if (naming?.file === path)
+                return <NameField key={f.name} initial={name} label={`Rename ${name}`} hint={`Enter to rename · Esc to keep ${name}`} error={naming.error} busy={naming.busy} onSubmit={submitName} onCancel={() => setNaming(null)} />;
+              const active = doc?.path === path;
               return (
                 <div key={f.name} className={`group h-[34px] pr-1 ${navItem(active)}`}>
-                  <button type="button" onClick={() => open(f)} aria-current={active ? "page" : undefined} className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 text-left">
+                  <button type="button" onClick={() => open(path)} aria-current={active ? "page" : undefined} className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 text-left">
                     <FileText aria-hidden className={`size-[15px] flex-none ${active ? "text-zinc-700" : "text-zinc-500"}`} />
                     <span className="truncate">{name}</span>
-                    {unsavedName === f.name && <span aria-label="Not saved" className="ml-auto size-[7px] flex-none rounded-full bg-red-600" />}
+                    {unsavedPath === path && <span aria-label="Not saved" className="ml-auto size-[7px] flex-none rounded-full bg-red-600" />}
                   </button>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
@@ -661,9 +762,9 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
                     </DropdownMenuTrigger>
                     {/* Focus goes to the name field or the dialog, not back to this button. */}
                     <DropdownMenuContent align="start" className="w-44" onCloseAutoFocus={(e) => e.preventDefault()}>
-                      <DropdownMenuItem className="text-[13px]" onSelect={() => setNaming({ file: f, error: null })}><Pencil aria-hidden />Rename</DropdownMenuItem>
+                      <DropdownMenuItem className="text-[13px]" onSelect={() => setNaming({ file: path, error: null })}><Pencil aria-hidden />Rename</DropdownMenuItem>
                       <DropdownMenuSeparator />
-                      <DropdownMenuItem className="text-[13px]" variant="destructive" onSelect={() => setDeleting(f)}><Trash2 aria-hidden />Delete…</DropdownMenuItem>
+                      <DropdownMenuItem className="text-[13px]" variant="destructive" onSelect={() => setDeleting(path)}><Trash2 aria-hidden />Delete…</DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </div>
@@ -677,9 +778,21 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
                   <Plus aria-hidden className="size-3.5" />
                 </button>
               </div>
+              {castShown && (
+                <div aria-busy="true">
+                  <Hidden>Loading characters</Hidden>
+                  <RowsSkeleton icon={false} widths={[64, 88, 52]} />
+                </div>
+              )}
+              {sheetBusy && !list.some((c) => c.name.toUpperCase() === sheetBusy.toUpperCase()) && (
+                <div aria-busy="true" className="flex h-8 items-center justify-between gap-1.5 pl-2 pr-1">
+                  <span className={`${SCRIPT_FONT} truncate text-[13px] text-zinc-600`}>{sheetBusy}</span>
+                  {sheetShown && <Spinner className="size-3.5 flex-none text-zinc-500" />}
+                </div>
+              )}
               {adding && <NameField character initial="" label="New character name" hint="Enter to create · Esc to cancel" error={null} onSubmit={newCharacter} onCancel={() => setAdding(false)} />}
-              {list.length === 0 && !adding && <p className="px-2 text-xs leading-5 text-zinc-500">Names you write in a script show here. Use + to add a character before you write them in.</p>}
-              {list.map(({ name, file }) => {
+              {castReady && list.length === 0 && !adding && <p className="px-2 text-xs leading-5 text-zinc-500">Names you write in a script show here. Use + to add a character before you write them in.</p>}
+              {castReady && list.map(({ name, file }) => {
                 if (!file)
                   return (
                     <div key={name} className="flex h-8 items-center justify-between gap-1.5 pl-2 pr-1">
@@ -687,27 +800,35 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
                       <button
                         type="button"
                         onClick={() => createSheet(name)}
+                        disabled={!!sheetBusy}
+                        aria-busy={sheetBusy === name || undefined}
                         aria-label={`Create sheet for ${name}`}
-                        className="h-6 flex-none cursor-pointer rounded-md border border-dashed border-[#D4D4D1] px-2 text-[11px] font-medium text-zinc-600 hover:bg-white"
+                        className="inline-flex h-6 flex-none cursor-pointer items-center gap-1 rounded-md border border-dashed border-[#D4D4D1] px-2 text-[11px] font-medium text-zinc-600 hover:bg-white disabled:cursor-default disabled:opacity-60"
                       >
-                        Create sheet
+                        {sheetShown && sheetBusy === name ? <><Spinner className="size-[11px]" />Creating…</> : "Create sheet"}
                       </button>
                     </div>
                   );
-                const active = doc?.handle.name === file.handle.name;
+                const active = doc?.path === file.path;
                 return (
-                  <button key={file.handle.name} type="button" onClick={() => open(file.handle)} aria-current={active ? "page" : undefined} className={`h-8 ${SCRIPT_FONT} ${navItem(active)}`}>
+                  <button key={file.path} type="button" onClick={() => open(file.path)} aria-current={active ? "page" : undefined} className={`h-8 ${SCRIPT_FONT} ${navItem(active)}`}>
                     <span className="truncate">{name}</span>
-                    {unsavedName === file.handle.name && <span aria-label="Not saved" className="ml-auto size-[7px] flex-none rounded-full bg-red-600" />}
+                    {unsavedPath === file.path && <span aria-label="Not saved" className="ml-auto size-[7px] flex-none rounded-full bg-red-600" />}
                   </button>
                 );
               })}
             </nav>
         </aside>
         <main className="min-w-0 flex-1 overflow-auto">
-          {doc && sheet && <CharacterSheet key={doc.key} initial={doc.text} mode={mode} onMode={setMode} onChange={onChange} onRename={rename} />}
-          {doc && !sheet && <Editor key={doc.key} initial={doc.text} paper={paper} names={names} onChange={onChange} onPages={setPages} />}
-          {!doc && ready && scripts.length === 0 && (
+          {pageShown && (
+            <div aria-busy="true">
+              <Hidden>{`Loading ${pending ? (characters.find((c) => c.path === pending)?.name ?? title(pending)) : project.name}`}</Hidden>
+              {loadingSheet ? <SheetSkeleton /> : <PageSkeleton paper={paper} />}
+            </div>
+          )}
+          {!pageShown && doc && sheet && <CharacterSheet key={doc.key} initial={doc.text} mode={mode} onMode={setMode} onChange={onChange} onRename={rename} />}
+          {!pageShown && doc && !sheet && <Editor key={doc.key} initial={doc.text} paper={paper} names={names} onChange={onChange} onPages={setPages} />}
+          {!pageShown && !doc && ready && scripts.length === 0 && (
             // Decision 0006-5.
             <div className="flex h-full items-center justify-center p-6">
               <div className="flex w-80 flex-col items-center gap-4 text-center">
@@ -729,11 +850,11 @@ export function ProjectScreen({ dir, onClose }: { dir: FileSystemDirectoryHandle
         <DialogContent showCloseButton={false} className="sm:max-w-[440px]">
           <DialogHeader>
             <DialogTitle>Delete {deleting ? title(deleting) : ""}?</DialogTitle>
-            <DialogDescription>The file is removed from your project folder. This cannot be undone.</DialogDescription>
+            <DialogDescription>{drive ? "It moves to your Google Drive trash." : "The file is removed from your project folder. This cannot be undone."}</DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeleting(null)}>Cancel</Button>
-            <Button variant="destructive" onClick={deleteScript}>Delete</Button>
+            <BusyButton variant="destructive" busyText="Deleting…" onClick={deleteScript}>Delete</BusyButton>
           </DialogFooter>
         </DialogContent>
       </Dialog>

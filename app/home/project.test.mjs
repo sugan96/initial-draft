@@ -63,3 +63,19 @@ test("openProject refuses folders that are not projects, naming no file", async 
   await write('{"version":1}');
   assert.equal(await openProject(p), "a4");
 });
+
+test("forgetProject removes the project from the recent list and deletes its drafts", async () => {
+  const { install } = await import("../storage/fake-indexeddb.mjs");
+  install();
+  const { touchRecent, listRecent } = await import("../storage/recent.ts");
+  const { putDraft, findDraft } = await import("../project/drafts.ts");
+  const { forgetProject } = await import("./project.ts");
+  await touchRecent({ key: "drive:abc", kind: "drive", name: "Heist", ref: "abc" });
+  await touchRecent({ key: "k2", kind: "local", name: "Other", ref: "handle" });
+  await putDraft("drive:abc", "scripts/Heist.fountain", "text", "v1");
+  await putDraft("k2", "scripts/Other.fountain", "text", "v1");
+  await forgetProject("drive:abc");
+  assert.deepEqual((await listRecent()).map((r) => r.key), ["k2"]);
+  assert.equal(await findDraft("drive:abc", "scripts/Heist.fountain"), null);
+  assert.equal((await findDraft("k2", "scripts/Other.fountain")).text, "text");
+});

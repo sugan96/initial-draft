@@ -1,5 +1,12 @@
 // Create and open project folders (docs/0003-project-format.md decision 1).
 import { AlreadyExistsError, NotFoundError, type Project } from "../storage/storage.ts";
+import { removeRecent } from "../storage/recent.ts";
+import { deleteDrafts } from "../project/drafts.ts";
+
+/** After a project is deleted: it leaves the recent list and its drafts are deleted (docs/0011-delete-project.md decision 5). */
+export async function forgetProject(key: string): Promise<void> {
+  await Promise.all([removeRecent(key), deleteDrafts(key)]);
+}
 
 export const FORMAT_VERSION = 1;
 

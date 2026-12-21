@@ -39,3 +39,8 @@ export async function putDraft(project: string, path: string, text: string, base
 export async function deleteDraft(project: string, path: string): Promise<void> {
   await run("readwrite", (s) => s.delete([project, path]));
 }
+
+/** Deletes every draft of a project (docs/0011-delete-project.md decision 5). Keys run from [project] to [project, []], as arrays sort after strings. */
+export async function deleteDrafts(project: string): Promise<void> {
+  await run("readwrite", (s) => s.delete(IDBKeyRange.bound([project], [project, []])));
+}

@@ -6,9 +6,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Check, CloudOff, ChevronDown, ChevronLeft, Download, FileText, MoreHorizontal, Pencil, Plus, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DriveLogo } from "@/components/drive-logo";
+import { Bar, BusyButton, Hidden, SignInButton, Spinner, useShown } from "@/components/loading";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import Editor from "../editor/editor";
+import { PageSkeleton } from "../editor/page-skeleton";
 import { renameCharacter, speakers, type Paper } from "../editor/screenplay";
 import { writePaper } from "../home/project";
 import { cast, parseCharacter, slug, withName, writeCharacter } from "./character";
@@ -17,7 +19,7 @@ import { deleteDraft, findDraft, putDraft } from "./drafts";
 import { exportPdf } from "./pdf";
 import { saveCopy } from "./save";
 import { byName, scriptNameError } from "./scripts";
-import { SignedOutError, signIn } from "../storage/google";
+import { SignedOutError } from "../storage/google";
 import { AlreadyExistsError, ConflictError, type Entry, NotFoundError, type Project, split } from "../storage/storage";
 
 // "signed-out": the Google sign-in ended, so a Drive project cannot save (docs/0010-google-drive.md decision 7).
@@ -47,13 +49,17 @@ async function listScripts(project: Project): Promise<Entry[]> {
 
 // Name field for a new script or a rename (docs/0006-script-management.md decisions 2 and 3).
 // `character`: a character name, shown in the script font and in capitals, without the file icon (docs/0004-character-sheet.md decision 8).
-function NameField({ initial, label, hint, error, character = false, onSubmit, onCancel }: { initial: string; label: string; hint: string; error: string | null; character?: boolean; onSubmit: (name: string) => void; onCancel: () => void }) {
+// `busy`: the name was entered and the script is being created or renamed; it holds the text to show.
+function NameField({ initial, label, hint, error, busy, character = false, onSubmit, onCancel }: { initial: string; label: string; hint: string; error: string | null; busy?: string; character?: boolean; onSubmit: (name: string) => void; onCancel: () => void }) {
+  const shown = useShown(!!busy);
   return (
     <div className="flex flex-col gap-1.5 pb-1.5">
       <div className={`flex h-[34px] items-center gap-2 rounded-[7px] border bg-white px-2 ${error ? "border-red-600 shadow-[0_0_0_3px_rgba(220,38,38,0.12)]" : "border-zinc-400 shadow-[0_0_0_3px_rgba(24,24,27,0.08)]"}`}>
         {!character && <FileText aria-hidden className="size-[15px] flex-none text-zinc-500" />}
         <input
           autoFocus
+          readOnly={!!busy}
+          aria-busy={!!busy || undefined}
           aria-label={label}
           defaultValue={initial}
           aria-invalid={!!error}
@@ -66,11 +72,35 @@ function NameField({ initial, label, hint, error, character = false, onSubmit, o
           onBlur={(e) => onSubmit(e.currentTarget.value)}
           className={`min-w-0 flex-1 bg-transparent text-[13px] text-zinc-900 outline-none ${character ? `${SCRIPT_FONT} uppercase` : ""}`}
         />
+        {shown && <Spinner className="size-3.5 flex-none text-zinc-500" />}
       </div>
       {error && <p id="script-name-error" className="px-2 text-xs text-red-700">{error}</p>}
-      <p className="px-2 text-[11px] text-zinc-500">{hint}</p>
+      <p className="px-2 text-[11px] text-zinc-500">{shown && busy ? busy : hint}</p>
     </div>
   );
+}
+
+// A character sheet while it loads (docs/design/project/loading-states.html).
+function SheetSkeleton() {
+  return (
+    <div className="mx-auto flex w-full max-w-[720px] flex-col gap-3 px-4 pb-20 pt-10">
+      <div className="mb-2 flex flex-col gap-3.5 rounded-xl border border-[#E4E4E2] bg-white p-7 shadow-[0_1px_2px_rgba(16,16,20,0.04)]">
+        <Bar color="bg-[#E4E4E2]" className="h-6 w-40 rounded-[5px]" />
+        <Bar className="h-2.5 w-full" />
+        <Bar className="h-2.5 w-[70%]" />
+      </div>
+    </div>
+  );
+}
+
+// Sidebar rows while a list loads, as tall as the rows they stand for.
+function RowsSkeleton({ widths, icon }: { widths: number[]; icon: boolean }) {
+  return widths.map((w) => (
+    <div key={w} className={`flex items-center gap-2 px-2 ${icon ? "h-[34px]" : "h-8"}`}>
+      {icon && <Bar className="size-[15px]" />}
+      <Bar className="h-2" style={{ width: w }} />
+    </div>
+  ));
 }
 
 function mostRecent(files: Entry[]): string | undefined {
@@ -120,8 +150,9 @@ const withSpeakers = (u: Used, file: string, text: string): Used => {
   return u[file]?.join("\n") === names.join("\n") ? u : { ...u, [file]: names };
 };
 
-// `paper`: from project.json, which the home screen read to check the project (openProject).
-export function ProjectScreen({ project, paper: initialPaper, onClose }: { project: Project; paper: Paper; onClose: () => void }) {
+// `paper`: from project.json, which the home screen read to check the project (openProject). Undefined while the
+// home screen still checks it: the screen shows its skeleton and loads nothing yet.
+export function ProjectScreen({ project, paper: initialPaper, onClose }: { project: Project; paper?: Paper; onClose: () => void }) {
   const [scripts, setScripts] = useState<Entry[]>([]);
   const [characters, setCharacters] = useState<CharacterFile[]>([]);
   const [used, setUsed] = useState<Used>({});
@@ -130,12 +161,15 @@ export function ProjectScreen({ project, paper: initialPaper, onClose }: { proje
   const [mode, setMode] = useState<Mode>("view");
   const [status, setStatus] = useState<Status>("saved");
   const [error, setError] = useState<string | null>(null);
-  const [paper, setPaper] = useState<Paper>(initialPaper);
+  const [chosen, setPaper] = useState<Paper | null>(null);
+  const paper = chosen ?? initialPaper ?? "a4";
   const [pages, setPages] = useState(0);
   const [ready, setReady] = useState(false); // script list loaded
   const [castReady, setCastReady] = useState(false); // every sheet and every script's speakers read
   // The open name field: file is null for a new script, else the path of the script being renamed.
-  const [naming, setNaming] = useState<{ file: string | null; error: string | null } | null>(null);
+  const [naming, setNaming] = useState<{ file: string | null; error: string | null; busy?: string } | null>(null);
+  const [pending, setPending] = useState<string | null>(null); // path of the file being read to show
+  const [sheetBusy, setSheetBusy] = useState<string | null>(null); // name of the character sheet being created
   const [deleting, setDeleting] = useState<string | null>(null); // script path
   const [adding, setAdding] = useState(false); // the new character name field is open
   const busy = useRef(false); // a create or rename is running
@@ -173,8 +207,14 @@ export function ProjectScreen({ project, paper: initialPaper, onClose }: { proje
   // Returns true when a restored draft is waiting to be saved.
   const show = useCallback(async (path: string): Promise<boolean> => {
     window.clearTimeout(timer.current);
-    const disk = await project.read(path);
-    const draft = await findDraft(project.key, path);
+    setPending(path);
+    let disk, draft;
+    try {
+      disk = await project.read(path);
+      draft = await findDraft(project.key, path);
+    } finally {
+      setPending(null);
+    }
     current.current = path;
     base.current = disk.version;
     dirty.current = false;
@@ -267,12 +307,13 @@ export function ProjectScreen({ project, paper: initialPaper, onClose }: { proje
   }, [project, show]);
 
   useEffect(() => {
+    if (!initialPaper) return;
     load(mostRecent)
       .then((restored) => {
         if (restored) timer.current = window.setTimeout(save, SAVE_DELAY_MS);
       })
       .catch(fail);
-  }, [load, save, fail]);
+  }, [initialPaper, load, save, fail]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -365,6 +406,8 @@ export function ProjectScreen({ project, paper: initialPaper, onClose }: { proje
 
   // Decision 0004-5: writes only `name:`; never overwrites a file with the same slug.
   const createSheet = async (name: string) => {
+    if (sheetBusy) return;
+    setSheetBusy(name);
     try {
       const path = `characters/${slug(name)}.md`;
       await project.create(path, writeCharacter({ front: { name }, description: "", sections: [] })).catch((e) => {
@@ -375,6 +418,8 @@ export function ProjectScreen({ project, paper: initialPaper, onClose }: { proje
     } catch (e) {
       // Not a save failure of the open document, so only show the message.
       report(e);
+    } finally {
+      setSheetBusy(null);
     }
   };
 
@@ -489,6 +534,7 @@ export function ProjectScreen({ project, paper: initialPaper, onClose }: { proje
     const name = raw.trim();
     if (!name || (from && name === title(from))) return setNaming(null);
     busy.current = true;
+    setNaming({ file: from, error: null, busy: from ? "Renaming…" : "Creating…" });
     try {
       // The list on screen catches most names in use; create and rename refuse the rest.
       const bad = scriptNameError(name, scripts.filter((f) => scriptPath(f.name) !== from).map((f) => title(f.name)));
@@ -523,9 +569,9 @@ export function ProjectScreen({ project, paper: initialPaper, onClose }: { proje
   };
 
   // Delete after the confirm dialog (docs/0006-script-management.md decision 4).
+  // The dialog stays open, with "Deleting…" on its button, until the file is gone.
   const deleteScript = async () => {
     const path = deleting!;
-    setDeleting(null);
     setUndo(null);
     const wasOpen = current.current === path;
     if (wasOpen) {
@@ -538,6 +584,7 @@ export function ProjectScreen({ project, paper: initialPaper, onClose }: { proje
     try {
       await deleteDraft(project.key, path);
       await project.remove(path);
+      setDeleting(null);
       const files = await listScripts(project);
       setScripts(files);
       setUsed((u) => {
@@ -548,10 +595,18 @@ export function ProjectScreen({ project, paper: initialPaper, onClose }: { proje
       const next = mostRecent(files);
       if (wasOpen && next) await open(next);
     } catch (e) {
+      setDeleting(null);
       report(e);
     }
   };
 
+  // Loading indicators (docs/0010-google-drive.md decision 9). Before the scripts list is read, the paper is loading too.
+  const checking = initialPaper === undefined;
+  const pageShown = useShown(pending !== null || !ready, checking);
+  const scriptsShown = useShown(!ready, checking);
+  const castShown = useShown(!castReady, checking);
+  const sheetShown = useShown(sheetBusy !== null);
+  const loadingSheet = pending ? isSheet(pending) : !!doc && isSheet(doc.path);
   const s = STATUS[status];
   const unsavedPath = status === "conflict" || status === "error" || status === "signed-out" ? doc?.path : undefined;
   const sheet = doc ? isSheet(doc.path) : false;
@@ -627,7 +682,7 @@ export function ProjectScreen({ project, paper: initialPaper, onClose }: { proje
               <span className="text-amber-800">Your changes are kept on this device until then.</span>
             </div>
           </div>
-          <Button size="sm" onClick={signIn}>Reconnect</Button>
+          <SignInButton size="sm">Reconnect</SignInButton>
         </div>
       )}
       {status === "conflict" && doc && (
@@ -674,13 +729,19 @@ export function ProjectScreen({ project, paper: initialPaper, onClose }: { proje
               </button>
             </div>
             {naming && !naming.file && (
-              <NameField initial="" label="New script name" hint="Enter to create · Esc to cancel" error={naming.error} onSubmit={submitName} onCancel={() => setNaming(null)} />
+              <NameField initial="" label="New script name" hint="Enter to create · Esc to cancel" error={naming.error} busy={naming.busy} onSubmit={submitName} onCancel={() => setNaming(null)} />
+            )}
+            {scriptsShown && (
+              <div aria-busy="true">
+                <Hidden>Loading scripts</Hidden>
+                <RowsSkeleton icon widths={[92, 128, 70]} />
+              </div>
             )}
             {scripts.map((f) => {
               const path = scriptPath(f.name);
               const name = title(path);
               if (naming?.file === path)
-                return <NameField key={f.name} initial={name} label={`Rename ${name}`} hint={`Enter to rename · Esc to keep ${name}`} error={naming.error} onSubmit={submitName} onCancel={() => setNaming(null)} />;
+                return <NameField key={f.name} initial={name} label={`Rename ${name}`} hint={`Enter to rename · Esc to keep ${name}`} error={naming.error} busy={naming.busy} onSubmit={submitName} onCancel={() => setNaming(null)} />;
               const active = doc?.path === path;
               return (
                 <div key={f.name} className={`group h-[34px] pr-1 ${navItem(active)}`}>
@@ -717,9 +778,21 @@ export function ProjectScreen({ project, paper: initialPaper, onClose }: { proje
                   <Plus aria-hidden className="size-3.5" />
                 </button>
               </div>
+              {castShown && (
+                <div aria-busy="true">
+                  <Hidden>Loading characters</Hidden>
+                  <RowsSkeleton icon={false} widths={[64, 88, 52]} />
+                </div>
+              )}
+              {sheetBusy && !list.some((c) => c.name.toUpperCase() === sheetBusy.toUpperCase()) && (
+                <div aria-busy="true" className="flex h-8 items-center justify-between gap-1.5 pl-2 pr-1">
+                  <span className={`${SCRIPT_FONT} truncate text-[13px] text-zinc-600`}>{sheetBusy}</span>
+                  {sheetShown && <Spinner className="size-3.5 flex-none text-zinc-500" />}
+                </div>
+              )}
               {adding && <NameField character initial="" label="New character name" hint="Enter to create · Esc to cancel" error={null} onSubmit={newCharacter} onCancel={() => setAdding(false)} />}
               {castReady && list.length === 0 && !adding && <p className="px-2 text-xs leading-5 text-zinc-500">Names you write in a script show here. Use + to add a character before you write them in.</p>}
-              {list.map(({ name, file }) => {
+              {castReady && list.map(({ name, file }) => {
                 if (!file)
                   return (
                     <div key={name} className="flex h-8 items-center justify-between gap-1.5 pl-2 pr-1">
@@ -727,10 +800,12 @@ export function ProjectScreen({ project, paper: initialPaper, onClose }: { proje
                       <button
                         type="button"
                         onClick={() => createSheet(name)}
+                        disabled={!!sheetBusy}
+                        aria-busy={sheetBusy === name || undefined}
                         aria-label={`Create sheet for ${name}`}
-                        className="h-6 flex-none cursor-pointer rounded-md border border-dashed border-[#D4D4D1] px-2 text-[11px] font-medium text-zinc-600 hover:bg-white"
+                        className="inline-flex h-6 flex-none cursor-pointer items-center gap-1 rounded-md border border-dashed border-[#D4D4D1] px-2 text-[11px] font-medium text-zinc-600 hover:bg-white disabled:cursor-default disabled:opacity-60"
                       >
-                        Create sheet
+                        {sheetShown && sheetBusy === name ? <><Spinner className="size-[11px]" />Creating…</> : "Create sheet"}
                       </button>
                     </div>
                   );
@@ -745,9 +820,15 @@ export function ProjectScreen({ project, paper: initialPaper, onClose }: { proje
             </nav>
         </aside>
         <main className="min-w-0 flex-1 overflow-auto">
-          {doc && sheet && <CharacterSheet key={doc.key} initial={doc.text} mode={mode} onMode={setMode} onChange={onChange} onRename={rename} />}
-          {doc && !sheet && <Editor key={doc.key} initial={doc.text} paper={paper} names={names} onChange={onChange} onPages={setPages} />}
-          {!doc && ready && scripts.length === 0 && (
+          {pageShown && (
+            <div aria-busy="true">
+              <Hidden>{`Loading ${pending ? (characters.find((c) => c.path === pending)?.name ?? title(pending)) : project.name}`}</Hidden>
+              {loadingSheet ? <SheetSkeleton /> : <PageSkeleton paper={paper} />}
+            </div>
+          )}
+          {!pageShown && doc && sheet && <CharacterSheet key={doc.key} initial={doc.text} mode={mode} onMode={setMode} onChange={onChange} onRename={rename} />}
+          {!pageShown && doc && !sheet && <Editor key={doc.key} initial={doc.text} paper={paper} names={names} onChange={onChange} onPages={setPages} />}
+          {!pageShown && !doc && ready && scripts.length === 0 && (
             // Decision 0006-5.
             <div className="flex h-full items-center justify-center p-6">
               <div className="flex w-80 flex-col items-center gap-4 text-center">
@@ -773,7 +854,7 @@ export function ProjectScreen({ project, paper: initialPaper, onClose }: { proje
           </DialogHeader>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeleting(null)}>Cancel</Button>
-            <Button variant="destructive" onClick={deleteScript}>Delete</Button>
+            <BusyButton variant="destructive" busyText="Deleting…" onClick={deleteScript}>Delete</BusyButton>
           </DialogFooter>
         </DialogContent>
       </Dialog>

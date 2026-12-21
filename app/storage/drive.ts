@@ -1,6 +1,6 @@
 // A project in a folder in the writer's Google Drive (docs/0010-google-drive.md decisions 1 and 2).
 // Scope drive.file: the app sees only the folders and files it created. Plain fetch to the Drive API v3.
-import { HttpError, SignedOutError, type Token } from "./google.ts";
+import { google, HttpError, SignedOutError, type Token } from "./google.ts";
 import { type Recent, touchRecent } from "./recent.ts";
 import { AlreadyExistsError, ConflictError, type Entry, type Loaded, NotFoundError, type Project, split } from "./storage.ts";
 
@@ -16,6 +16,9 @@ const RATE_LIMITED = new Set(["userRateLimitExceeded", "rateLimitExceeded"]);
 
 /** How the Drive code reaches Google. `fetch` and `wait` are replaced in tests. */
 export type Drive = { token: Token; fetch?: typeof fetch; wait?: (ms: number) => Promise<void> };
+
+/** The writer's Drive, reached with the app's token source. */
+export const myDrive: Drive = { token: google.token };
 
 /** A project in the writer's Drive. `modified` is in milliseconds since 1970. */
 export type DriveProjectInfo = { id: string; name: string; modified: number };

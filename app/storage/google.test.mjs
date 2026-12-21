@@ -1,7 +1,7 @@
 // Run: node --test app/storage/google.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { HttpError, SignedOutError, tokenSource } from "./google.ts";
+import { HttpError, isConnected, SignedOutError, tokenSource } from "./google.ts";
 
 // A stand-in for the token endpoint. `answers` are given in order; the last one repeats.
 function endpoint(...answers) {
@@ -64,4 +64,11 @@ test("sign-out forgets the token", async () => {
   await s.signOut();
   assert.equal(await s.token(), "t2");
   assert.deepEqual(e.calls, ["POST /api/auth/token", "POST /api/auth/signout", "POST /api/auth/token"]);
+});
+
+test("connected only when a token comes back; a 401, a 404 or a network failure is not connected", async () => {
+  assert.equal(await isConnected(tokenSource(endpoint(ok("t1")).fetch).token), true);
+  assert.equal(await isConnected(tokenSource(endpoint([401]).fetch).token), false);
+  assert.equal(await isConnected(tokenSource(endpoint([404]).fetch).token), false);
+  assert.equal(await isConnected(tokenSource(async () => { throw new TypeError("offline"); }).token), false);
 });

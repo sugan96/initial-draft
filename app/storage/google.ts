@@ -67,3 +67,14 @@ export function tokenSource(get: typeof fetch = (u, i) => fetch(u, i), now: () =
 
 /** The app's token source. Sign-in is a page navigation to /api/auth/start. */
 export const google = tokenSource();
+
+/**
+ * True when a token can be had. Any failure, not only a 401, reads as not connected
+ * (docs/0010-google-drive.md decision 7): `next dev` has no Worker and answers 404.
+ */
+export const isConnected = (t: Token = google.token) => t().then(() => true, () => false);
+
+/** Starts Google sign-in. A full page navigation: the Worker sends the browser to Google and back to the home screen. */
+// Not a Next page: the Worker answers it, so Next's router cannot go there.
+// eslint-disable-next-line @next/next/no-location-assign-relative-destination
+export const signIn = () => window.location.assign("/api/auth/start");

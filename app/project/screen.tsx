@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import Editor from "../editor/editor";
 import { renameCharacter, speakers, type Paper } from "../editor/screenplay";
-import { readPaper, writePaper } from "../home/project";
+import { writePaper } from "../home/project";
 import { cast, parseCharacter, slug, withName, writeCharacter } from "./character";
 import { CharacterSheet, initialMode, type Mode, ModeSwitch, type Rename } from "./character-sheet";
 import { deleteDraft, findDraft, putDraft } from "./drafts";
@@ -84,14 +84,13 @@ const isSheet = (path: string) => path.endsWith(".md");
 // The name: field is the identity (docs/0003-project-format.md decision 3); the filename is a fallback.
 const characterName = (path: string, text: string) => parseCharacter(text).front.name?.trim() || title(path);
 
-async function listCharacters(project: Project): Promise<CharacterFile[]> {
-  const files: CharacterFile[] = [];
-  for (const e of await project.list("characters")) {
-    if (!e.name.endsWith(".md")) continue;
-    const path = `characters/${e.name}`;
-    files.push({ path, name: characterName(path, (await project.read(path)).text) });
-  }
-  return files.sort((a, b) => a.name.localeCompare(b.name));
+const byCharacter = (a: CharacterFile, b: CharacterFile) => a.name.localeCompare(b.name);
+
+// Reads the listed sheets at the same time (docs/0010-google-drive.md decision 9).
+async function readCharacters(project: Project, entries: Entry[]): Promise<CharacterFile[]> {
+  const paths = entries.filter((e) => e.name.endsWith(".md")).map((e) => `characters/${e.name}`);
+  const files = await Promise.all(paths.map(async (path) => ({ path, name: characterName(path, (await project.read(path)).text) })));
+  return files.sort(byCharacter);
 }
 
 async function exists(project: Project, path: string): Promise<boolean> {
@@ -111,8 +110,7 @@ type Undo = {
 
 // Names that speak in each script, keyed by script path (decision 0004-5).
 type Used = Record<string, string[]>;
-async function readSpeakers(project: Project, files: Entry[]): Promise<Used> {
-  const paths = files.map((f) => scriptPath(f.name));
+async function readSpeakers(project: Project, paths: string[]): Promise<Used> {
   const texts = await Promise.all(paths.map(async (path) => (await project.read(path)).text));
   return Object.fromEntries(paths.map((path, i) => [path, speakers(texts[i])]));
 }
@@ -122,7 +120,8 @@ const withSpeakers = (u: Used, file: string, text: string): Used => {
   return u[file]?.join("\n") === names.join("\n") ? u : { ...u, [file]: names };
 };
 
-export function ProjectScreen({ project, onClose }: { project: Project; onClose: () => void }) {
+// `paper`: from project.json, which the home screen read to check the project (openProject).
+export function ProjectScreen({ project, paper: initialPaper, onClose }: { project: Project; paper: Paper; onClose: () => void }) {
   const [scripts, setScripts] = useState<Entry[]>([]);
   const [characters, setCharacters] = useState<CharacterFile[]>([]);
   const [used, setUsed] = useState<Used>({});
@@ -131,9 +130,10 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
   const [mode, setMode] = useState<Mode>("view");
   const [status, setStatus] = useState<Status>("saved");
   const [error, setError] = useState<string | null>(null);
-  const [paper, setPaper] = useState<Paper>("a4");
+  const [paper, setPaper] = useState<Paper>(initialPaper);
   const [pages, setPages] = useState(0);
   const [ready, setReady] = useState(false); // script list loaded
+  const [castReady, setCastReady] = useState(false); // every sheet and every script's speakers read
   // The open name field: file is null for a new script, else the path of the script being renamed.
   const [naming, setNaming] = useState<{ file: string | null; error: string | null } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null); // script path
@@ -249,19 +249,30 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
     } else await show(path);
   }, [project, show]);
 
+  // Lists the scripts and the sheets, then reads at the same time the file `pick` chooses, every other script
+  // for its speakers and every sheet for its name. The opened file shows as soon as it is read
+  // (docs/0010-google-drive.md decision 9). Returns true when a restored draft is waiting to be saved.
+  const load = useCallback(async (pick: (files: Entry[]) => string | undefined): Promise<boolean> => {
+    const [files, sheets] = await Promise.all([listScripts(project), project.list("characters")]);
+    setScripts(files);
+    setReady(true);
+    const path = pick(files);
+    const others = files.map((f) => scriptPath(f.name)).filter((p) => p !== path);
+    const [restored, u, cs] = await Promise.all([path ? show(path) : false, readSpeakers(project, others), readCharacters(project, sheets)]);
+    // show() already put the opened script's speakers in; scripts that are gone drop out.
+    setUsed((prev) => (path && prev[path] ? { ...u, [path]: prev[path] } : u));
+    setCharacters(cs);
+    setCastReady(true);
+    return restored;
+  }, [project, show]);
+
   useEffect(() => {
-    Promise.all([readPaper(project), listScripts(project), listCharacters(project)])
-      .then(async ([p, files, sheets]) => {
-        setPaper(p);
-        setScripts(files);
-        setCharacters(sheets);
-        setReady(true);
-        setUsed(await readSpeakers(project, files));
-        const first = mostRecent(files);
-        if (first && (await show(first))) timer.current = window.setTimeout(save, SAVE_DELAY_MS);
+    load(mostRecent)
+      .then((restored) => {
+        if (restored) timer.current = window.setTimeout(save, SAVE_DELAY_MS);
       })
       .catch(fail);
-  }, [project, show, save, fail]);
+  }, [load, save, fail]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -346,10 +357,7 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
     try {
       await saveCopy(project, path, text.current);
       await deleteDraft(project.key, path);
-      const files = await listScripts(project);
-      setScripts(files);
-      setUsed(await readSpeakers(project, files));
-      await show(path);
+      await load(() => path);
     } catch (e) {
       fail(e);
     }
@@ -362,7 +370,7 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
       await project.create(path, writeCharacter({ front: { name }, description: "", sections: [] })).catch((e) => {
         throw e instanceof AlreadyExistsError ? new Error(`Cannot create a sheet for ${name}: another character sheet already uses that file name.`) : e;
       });
-      setCharacters(await listCharacters(project));
+      setCharacters((cs) => [...cs, { path, name }].sort(byCharacter));
       await open(path);
     } catch (e) {
       // Not a save failure of the open document, so only show the message.
@@ -392,11 +400,7 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
 
   // Reload the lists and show the sheet in Edit, where rename and undo start.
   const reopen = async (path: string) => {
-    const files = await listScripts(project);
-    setScripts(files);
-    setUsed(await readSpeakers(project, files));
-    setCharacters(await listCharacters(project));
-    await show(path);
+    await load(() => path);
     setMode("edit");
   };
 
@@ -421,14 +425,19 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
     const done: Undo["scripts"] = [];
     let changes = 0;
     try {
-      for (const script of await listScripts(project)) {
-        const scriptFile = scriptPath(script.name);
-        const disk = await project.read(scriptFile);
-        const r = renameCharacter(disk.text, from, to);
-        if (!r.changes) continue;
-        done.push({ path: scriptFile, text: disk.text, version: await project.write(scriptFile, r.text, disk.version) });
-        changes += r.changes;
-      }
+      // Every script is read, then every changed one written, at the same time (docs/0010-google-drive.md decision 9).
+      const paths = (await listScripts(project)).map((f) => scriptPath(f.name));
+      const disks = await Promise.all(paths.map((p) => project.read(p)));
+      const writes = await Promise.allSettled(
+        disks.map(async (disk, i) => {
+          const r = renameCharacter(disk.text, from, to);
+          if (!r.changes) return;
+          done.push({ path: paths[i], text: disk.text, version: await project.write(paths[i], r.text, disk.version) });
+          changes += r.changes;
+        }),
+      );
+      const failed = writes.find((w) => w.status === "rejected");
+      if (failed) throw failed.reason;
       await project.write(file, withName((await project.read(path)).text, to), file === path ? base.current : null);
       if (file !== path) await project.remove(path);
       setUndo({ from, to, changes, scripts: done, sheet: file });
@@ -449,14 +458,12 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
     await save();
     const skipped: string[] = [];
     try {
-      for (const s of u.scripts) {
-        try {
-          await project.write(s.path, s.text, s.version);
-        } catch (e) {
-          if (!(e instanceof ConflictError)) throw e;
-          skipped.push(title(s.path));
-        }
-      }
+      const writes = await Promise.allSettled(u.scripts.map((s) => project.write(s.path, s.text, s.version)));
+      writes.forEach((w, i) => {
+        if (w.status === "fulfilled") return;
+        if (!(w.reason instanceof ConflictError)) throw w.reason;
+        skipped.push(title(u.scripts[i].path));
+      });
       // The sheet keeps edits made since the rename; only its name goes back.
       const file = `characters/${slug(u.from)}.md`;
       const sheetText = withName((await project.read(u.sheet)).text, u.from);
@@ -474,12 +481,6 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
       if (!lost(e)) setError(`Undo stopped: ${(e as Error).message}`);
     }
   };
-  const reloadScripts = async () => {
-    const files = await listScripts(project);
-    setScripts(files);
-    setUsed(await readSpeakers(project, files));
-    return files;
-  };
 
   // New script or rename from the name field (docs/0006-script-management.md decisions 2 and 3).
   const submitName = async (raw: string) => {
@@ -489,14 +490,15 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
     if (!name || (from && name === title(from))) return setNaming(null);
     busy.current = true;
     try {
-      const files = await listScripts(project);
-      const bad = scriptNameError(name, files.filter((f) => scriptPath(f.name) !== from).map((f) => title(f.name)));
+      // The list on screen catches most names in use; create and rename refuse the rest.
+      const bad = scriptNameError(name, scripts.filter((f) => scriptPath(f.name) !== from).map((f) => title(f.name)));
       if (bad) return setNaming({ file: from, error: bad });
       const path = scriptPath(`${name}.fountain`);
       if (!from) {
         await project.create(path, "");
         setNaming(null);
-        await reloadScripts();
+        setScripts(await listScripts(project));
+        setUsed((u) => ({ ...u, [path]: [] }));
         await open(path);
         return;
       }
@@ -507,9 +509,12 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
       setUndo(null); // a character rename undo holds the old script paths
       await project.rename(from, path);
       setNaming(null);
-      await reloadScripts();
+      setScripts(await listScripts(project));
+      // The text is the same, so its speakers are too.
+      setUsed(({ [from]: names = [], ...rest }) => ({ ...rest, [path]: names }));
       if (wasOpen) await show(path);
     } catch (e) {
+      if (e instanceof AlreadyExistsError) return setNaming({ file: from, error: `A script called ${name} already exists.` });
       setNaming(null);
       report(e);
     } finally {
@@ -533,7 +538,14 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
     try {
       await deleteDraft(project.key, path);
       await project.remove(path);
-      const next = mostRecent(await reloadScripts());
+      const files = await listScripts(project);
+      setScripts(files);
+      setUsed((u) => {
+        const rest = { ...u };
+        delete rest[path];
+        return rest;
+      });
+      const next = mostRecent(files);
       if (wasOpen && next) await open(next);
     } catch (e) {
       report(e);
@@ -706,7 +718,7 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
                 </button>
               </div>
               {adding && <NameField character initial="" label="New character name" hint="Enter to create · Esc to cancel" error={null} onSubmit={newCharacter} onCancel={() => setAdding(false)} />}
-              {list.length === 0 && !adding && <p className="px-2 text-xs leading-5 text-zinc-500">Names you write in a script show here. Use + to add a character before you write them in.</p>}
+              {castReady && list.length === 0 && !adding && <p className="px-2 text-xs leading-5 text-zinc-500">Names you write in a script show here. Use + to add a character before you write them in.</p>}
               {list.map(({ name, file }) => {
                 if (!file)
                   return (

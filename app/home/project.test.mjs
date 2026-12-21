@@ -1,7 +1,7 @@
 // Run: node --test app/home/project.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createProject, nameError, projectError, readPaper, writePaper } from "./project.ts";
+import { createProject, nameError, openProject, writePaper } from "./project.ts";
 import { AlreadyExistsError, NotFoundError } from "../storage/storage.ts";
 
 // In-memory stand-in for a Project: only read and write are used.
@@ -39,28 +39,27 @@ test("createProject writes the project layout and opens cleanly", async () => {
   assert.deepEqual(made, ["Heist"]);
   assert.equal(p.files.get("project.json"), '{"version":1,"paper":"a4"}\n');
   assert.equal(p.files.get("scripts/Heist.fountain"), "");
-  assert.equal(await readPaper(p), "a4");
+  assert.equal(await openProject(p), "a4");
   await writePaper(p, "letter");
   assert.equal(p.files.get("project.json"), '{"version":1,"paper":"letter"}\n');
-  assert.equal(await readPaper(p), "letter");
-  assert.equal(await projectError(p), null);
+  assert.equal(await openProject(p), "letter");
   await assert.rejects(createProject("Heist", make), /"Heist" already exists in this folder/);
   await assert.rejects(createProject("a/b", make), /can't contain/);
 });
 
-test("projectError rejects folders that are not projects", async () => {
+test("openProject refuses folders that are not projects, naming no file", async () => {
   const p = project();
-  assert.equal(await projectError(p), "Not a project folder.");
+  const refused = (message) => assert.rejects(openProject(p), (e) => e.message === message && !/\.\w+\b/.test(e.message));
+  await refused("Not a project folder.");
   const write = (t) => p.write("project.json", t, null);
   await write("{oops");
-  assert.equal(await projectError(p), "The project settings are damaged and cannot be read.");
+  await refused("The project settings are damaged and cannot be read.");
+  await write("null");
+  await refused("The project settings are damaged and cannot be read.");
   await write('{"version":2}');
-  assert.match(await projectError(p), /newer version/);
+  await refused("Made by a newer version of the app. Reload to update.");
   await write("{}");
-  assert.equal(await projectError(p), "The project settings are damaged and cannot be read.");
-  // No message names a file.
-  for (const t of ["{oops", "{}", '{"version":2}']) {
-    await write(t);
-    assert.doesNotMatch(await projectError(p), /\.\w+\b/);
-  }
+  await refused("The project settings are damaged and cannot be read.");
+  await write('{"version":1}');
+  assert.equal(await openProject(p), "a4");
 });

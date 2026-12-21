@@ -10,7 +10,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { DriveLogo } from "@/components/drive-logo";
-import { createProject, nameError, projectError } from "./project";
+import { createProject, nameError, openProject } from "./project";
 import { DriveFolder, type DriveProjectInfo, listProjects, myDrive, newProject } from "../storage/drive";
 import { google, isConnected, SignedOutError, signIn } from "../storage/google";
 import { fromRecent, type LocalFolder, localSupported, pickFolder } from "../storage/local";
@@ -22,6 +22,7 @@ import { ProjectScreen } from "../project/screen";
 type Status = "ready" | "needs-access" | "missing" | "signed-out";
 type Row = Recent & { status: Status; opened: string };
 type Opened = LocalFolder | DriveFolder;
+type Paper = "a4" | "letter";
 
 const SCRIPT_FONT = "font-[family-name:var(--font-script)]";
 // How long to wait for the browser's answer to a permission request before offering the folder picker.
@@ -84,7 +85,7 @@ function Projects({ local }: { local: boolean }) {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const [opened, setOpened] = useState<Opened | null>(null);
+  const [opened, setOpened] = useState<{ project: Opened; paper: Paper } | null>(null);
   const [repick, setRepick] = useState(false); // the banner offers the folder picker
   const attempt = useRef(0); // counts open() calls, so an answer to an older request is ignored
   const [connected, setConnected] = useState<boolean | null>(null); // null until the token endpoint answers
@@ -141,14 +142,9 @@ function Projects({ local }: { local: boolean }) {
       if (!granted) return offerPicker(`The browser did not give access to ${folder.name}. Pick the folder again to give access.`);
       setError(null);
       setRepick(false);
-      const problem = await projectError(folder);
-      if (problem) {
-        setError(`${folder.name}: ${problem}`);
-        await load();
-        return;
-      }
+      const paper = await openProject(folder);
       await folder.remember();
-      setOpened(folder);
+      setOpened({ project: folder, paper });
     } catch (e) {
       window.clearTimeout(slow);
       if (mine !== attempt.current) return;
@@ -162,10 +158,9 @@ function Projects({ local }: { local: boolean }) {
     setError(null);
     setRepick(false);
     try {
-      const problem = await projectError(folder);
-      if (problem) return setError(`${folder.name}: ${problem}`);
+      const paper = await openProject(folder);
       await folder.remember();
-      setOpened(folder);
+      setOpened({ project: folder, paper });
     } catch (e) {
       if (e instanceof SignedOutError) setConnected(false);
       setError(`${folder.name}: ${(e as Error).message}`);
@@ -210,7 +205,7 @@ function Projects({ local }: { local: boolean }) {
   };
   const openListed = (p: DriveProjectInfo) => openDrive(new DriveFolder(myDrive, p.id, p.name));
 
-  if (opened) return <ProjectScreen project={opened} onClose={() => { setOpened(null); void load(); if (connected) void loadDrive(); }} />;
+  if (opened) return <ProjectScreen project={opened.project} paper={opened.paper} onClose={() => { setOpened(null); void load(); if (connected) void loadDrive(); }} />;
 
   if (rows === null || connected === null) return null;
 
@@ -237,7 +232,7 @@ function Projects({ local }: { local: boolean }) {
       onCreated={async (folder) => {
         setCreating(false);
         await folder.remember();
-        setOpened(folder);
+        setOpened({ project: folder, paper: "a4" });
       }}
     />
   );

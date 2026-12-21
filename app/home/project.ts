@@ -24,8 +24,10 @@ export async function createProject<P extends Project>(raw: string, make: (name:
   const p = await make(name).catch((e) => {
     throw e instanceof AlreadyExistsError ? new Error(`"${name}" already exists in this folder. Choose another name.`) : e;
   });
-  await p.write("project.json", JSON.stringify({ version: FORMAT_VERSION, paper: "a4" }) + "\n", null);
-  await p.write(`scripts/${name}.fountain`, "", null);
+  await Promise.all([
+    p.write("project.json", JSON.stringify({ version: FORMAT_VERSION, paper: "a4" }) + "\n", null),
+    p.write(`scripts/${name}.fountain`, "", null),
+  ]);
   return p;
 }
 
@@ -33,34 +35,32 @@ async function readJson(p: Project): Promise<Record<string, unknown>> {
   return JSON.parse((await p.read("project.json")).text);
 }
 
-/** The project's paper size (decision 0001-6). Missing or unknown reads as A4. */
-export async function readPaper(p: Project): Promise<"a4" | "letter"> {
-  return (await readJson(p)).paper === "letter" ? "letter" : "a4";
-}
-
 /** Changes the paper size, keeping every other key in project.json. */
 export async function writePaper(p: Project, paper: "a4" | "letter"): Promise<void> {
   await p.write("project.json", JSON.stringify({ ...(await readJson(p)), paper }) + "\n", null);
 }
 
-/** Error message when `p` is not a project this app can open, or null when it is. */
-export async function projectError(p: Project): Promise<string | null> {
+/**
+ * Checks that `p` is a project this app can open and returns its paper size (decision 0001-6; missing or unknown
+ * reads as A4). project.json is read once for both. Throws an Error with a message for the writer.
+ */
+export async function openProject(p: Project): Promise<"a4" | "letter"> {
   let text: string;
   try {
     text = (await p.read("project.json")).text;
   } catch (e) {
-    if (e instanceof NotFoundError) return "Not a project folder.";
-    throw e;
+    throw e instanceof NotFoundError ? new Error("Not a project folder.") : e;
   }
   // User-facing text names no file (docs/0010-google-drive.md decision 7).
-  const damaged = "The project settings are damaged and cannot be read.";
-  let version: unknown;
+  const damaged = new Error("The project settings are damaged and cannot be read.");
+  let json: { version?: unknown; paper?: unknown };
   try {
-    version = (JSON.parse(text) as { version?: unknown }).version;
+    json = JSON.parse(text);
   } catch {
-    return damaged;
+    throw damaged;
   }
-  if (!Number.isInteger(version) || (version as number) < 1) return damaged;
-  if ((version as number) > FORMAT_VERSION) return "Made by a newer version of the app. Reload to update.";
-  return null;
+  const version = json?.version;
+  if (!Number.isInteger(version) || (version as number) < 1) throw damaged;
+  if ((version as number) > FORMAT_VERSION) throw new Error("Made by a newer version of the app. Reload to update.");
+  return json.paper === "letter" ? "letter" : "a4";
 }

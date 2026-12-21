@@ -5,8 +5,8 @@
   "name": "initial-draft",
   "main": "worker/index.ts",
   "compatibility_date": "2026-12-06",
-  // One origin only: storage is per origin (docs/0002-storage-byos.md decision 4).
-  "routes": [{ "pattern": "initial-draft.sugan.xyz", "custom_domain": true }],
+  // The live site. One origin only: storage is per origin (docs/0002-storage-byos.md decision 4).
+  "routes": [{ "pattern": "theinitialdraft.com", "custom_domain": true }],
   "workers_dev": false,
   "preview_urls": false,
   "assets": {
@@ -20,5 +20,16 @@
     // Public OAuth client ID of the Google Cloud project (APIs & Services, Credentials).
     // GOOGLE_CLIENT_SECRET and COOKIE_KEY are Worker secrets, set by the deploy workflow.
     "GOOGLE_CLIENT_ID": "807603065067-k2f1tljqncl1r8u98lhglot48up3q8eu.apps.googleusercontent.com"
+  },
+  // The staging site gets every push to dev (docs/0009-deployment.md decision 4).
+  // `wrangler deploy --env staging`. vars are not inherited by an environment, so they are repeated.
+  "env": {
+    "staging": {
+      "name": "initial-draft-staging",
+      "routes": [{ "pattern": "dev.theinitialdraft.com", "custom_domain": true }],
+      "vars": {
+        "GOOGLE_CLIENT_ID": "807603065067-k2f1tljqncl1r8u98lhglot48up3q8eu.apps.googleusercontent.com"
+      }
+    }
   }
 }

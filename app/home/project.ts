@@ -1,4 +1,5 @@
 // Create and open project folders (docs/0003-project-format.md decision 1).
+import { NotFoundError, type Project } from "../storage/storage.ts";
 
 export const FORMAT_VERSION = 1;
 
@@ -45,27 +46,27 @@ export async function createProject(parent: FileSystemDirectoryHandle, raw: stri
   return dir;
 }
 
-async function readJson(dir: FileSystemDirectoryHandle): Promise<Record<string, unknown>> {
-  return JSON.parse(await (await (await dir.getFileHandle("project.json")).getFile()).text());
+async function readJson(p: Project): Promise<Record<string, unknown>> {
+  return JSON.parse((await p.read("project.json")).text);
 }
 
 /** The project's paper size (decision 0001-6). Missing or unknown reads as A4. */
-export async function readPaper(dir: FileSystemDirectoryHandle): Promise<"a4" | "letter"> {
-  return (await readJson(dir)).paper === "letter" ? "letter" : "a4";
+export async function readPaper(p: Project): Promise<"a4" | "letter"> {
+  return (await readJson(p)).paper === "letter" ? "letter" : "a4";
 }
 
 /** Changes the paper size, keeping every other key in project.json. */
-export async function writePaper(dir: FileSystemDirectoryHandle, paper: "a4" | "letter"): Promise<void> {
-  await writeText(dir, "project.json", JSON.stringify({ ...(await readJson(dir)), paper }) + "\n");
+export async function writePaper(p: Project, paper: "a4" | "letter"): Promise<void> {
+  await p.write("project.json", JSON.stringify({ ...(await readJson(p)), paper }) + "\n", null);
 }
 
-/** Error message when `dir` is not a project this app can open, or null when it is. */
-export async function projectError(dir: FileSystemDirectoryHandle): Promise<string | null> {
+/** Error message when `p` is not a project this app can open, or null when it is. */
+export async function projectError(p: Project): Promise<string | null> {
   let text: string;
   try {
-    text = await (await (await dir.getFileHandle("project.json")).getFile()).text();
+    text = (await p.read("project.json")).text;
   } catch (e) {
-    if ((e as DOMException).name === "NotFoundError") return "Not a project folder. It has no project.json.";
+    if (e instanceof NotFoundError) return "Not a project folder. It has no project.json.";
     throw e;
   }
   let version: unknown;

@@ -9,7 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { createProject, nameError, projectError } from "./project";
-import { folderFrom } from "../storage/local";
+import { folderFrom, type LocalFolder } from "../storage/local";
 import { listRecent, removeRecent, type Recent } from "../storage/recent";
 import { ProjectScreen } from "../project/screen";
 
@@ -85,7 +85,7 @@ function Projects() {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const [opened, setOpened] = useState<FileSystemDirectoryHandle | null>(null);
+  const [opened, setOpened] = useState<LocalFolder | null>(null);
   const [repick, setRepick] = useState(false); // the banner offers the folder picker
   const attempt = useRef(0); // counts open() calls, so an answer to an older request is ignored
 
@@ -117,14 +117,15 @@ function Projects() {
       if (!granted) return offerPicker(`The browser did not give access to ${handle.name}. Pick the folder again to give access.`);
       setError(null);
       setRepick(false);
-      const problem = await projectError(handle);
+      const folder = await folderFrom(handle);
+      const problem = await projectError(folder);
       if (problem) {
         setError(`${handle.name}: ${problem}`);
         await load();
         return;
       }
-      await (await folderFrom(handle)).remember();
-      setOpened(handle);
+      await folder.remember();
+      setOpened(folder);
     } catch (e) {
       window.clearTimeout(slow);
       if (mine !== attempt.current) return;
@@ -146,7 +147,7 @@ function Projects() {
     await load();
   };
 
-  if (opened) return <ProjectScreen dir={opened} onClose={() => { setOpened(null); void load(); }} />;
+  if (opened) return <ProjectScreen project={opened} onClose={() => { setOpened(null); void load(); }} />;
 
   if (rows === null) return null;
 
@@ -191,8 +192,9 @@ function Projects() {
         onOpenChange={setCreating}
         onCreated={async (handle) => {
           setCreating(false);
-          await (await folderFrom(handle)).remember();
-          setOpened(handle);
+          const folder = await folderFrom(handle);
+          await folder.remember();
+          setOpened(folder);
         }}
       />
     </>

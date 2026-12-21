@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createProject, nameError, projectError, readPaper, writePaper } from "./project.ts";
+import { LocalFolder } from "../storage/local.ts";
 
 const notFound = () => Object.assign(new Error("not found"), { name: "NotFoundError" });
 
@@ -44,26 +45,28 @@ test("nameError", () => {
 test("createProject writes the folder layout and opens cleanly", async () => {
   const parent = dir();
   const p = await createProject(parent, " Heist ");
+  const project = new LocalFolder(p, "k");
   assert.equal(parent.entries.get("Heist"), p);
   assert.equal(p.entries.get("project.json").text, '{"version":1,"paper":"a4"}\n');
-  assert.equal(await readPaper(p), "a4");
-  await writePaper(p, "letter");
+  assert.equal(await readPaper(project), "a4");
+  await writePaper(project, "letter");
   assert.equal(p.entries.get("project.json").text, '{"version":1,"paper":"letter"}\n');
-  assert.equal(await readPaper(p), "letter");
+  assert.equal(await readPaper(project), "letter");
   assert.equal(p.entries.get("scripts").entries.get("Heist.fountain").text, "");
   assert.ok(p.entries.get("characters").entries instanceof Map);
-  assert.equal(await projectError(p), null);
+  assert.equal(await projectError(project), null);
   await assert.rejects(createProject(parent, "Heist"), /already exists/);
 });
 
 test("projectError rejects folders that are not projects", async () => {
   const d = dir();
-  assert.match(await projectError(d), /no project.json/);
+  const project = new LocalFolder(d, "k");
+  assert.match(await projectError(project), /no project.json/);
   const write = async (t) => { const w = await (await d.getFileHandle("project.json", { create: true })).createWritable(); await w.write(t); await w.close(); };
   await write("{oops");
-  assert.match(await projectError(d), /not valid JSON/);
+  assert.match(await projectError(project), /not valid JSON/);
   await write('{"version":2}');
-  assert.match(await projectError(d), /newer version/);
+  assert.match(await projectError(project), /newer version/);
   await write("{}");
-  assert.match(await projectError(d), /no valid version/);
+  assert.match(await projectError(project), /no valid version/);
 });

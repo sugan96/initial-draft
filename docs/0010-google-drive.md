@@ -74,5 +74,6 @@ Decision 0002 had no backend. This decision adds one, as small as it can be.
 ### 7. Local development
 
 - `next dev` has no Worker, so sign-in does not work there. The local folder and every screen that does not need Drive work as before.
-- Drive is run locally with `pnpm build` and then `wrangler dev`, which serves `out/` and the Worker script on one origin, `http://localhost:8787`. That origin's callback URL is registered in the Google client.
+- Drive is run locally with `pnpm build` and then `pnpm dev:worker`, which runs `wrangler dev` and serves `out/` and the Worker script on one origin, `http://localhost:8787`. That origin's callback URL is registered in the Google client.
+- `pnpm dev:worker` passes `--infer-origin-from-routes=false`. Without it, `wrangler dev` gives the script the custom domain's host as the request URL, so the callback URL sent to Google would be `http://initial-draft.sugan.xyz/api/auth/callback`, which is not registered.
 - Local secrets are in `.dev.vars`, which git ignores.

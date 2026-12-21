@@ -322,8 +322,12 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
   // Conflict choices (docs/0002-storage-byos.md decision 3).
   const loadDisk = async () => {
     const path = current.current!;
-    await deleteDraft(project.key, path);
-    await show(path);
+    try {
+      await deleteDraft(project.key, path);
+      await show(path);
+    } catch (e) {
+      fail(e);
+    }
   };
   const keepMine = async () => {
     const path = current.current!;
@@ -404,7 +408,12 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
     const other = list.find((c) => c.name.toUpperCase() === to && c.file?.path !== path);
     if (other) return `Another character is already called ${to}. Pick a different name, or press Esc to keep ${from}.`;
     const file = `characters/${slug(to)}.md`;
-    if (file !== path && (await exists(project, file))) return `Another file already uses the file name for ${to}. Pick a different name, or press Esc to keep ${from}.`;
+    try {
+      if (file !== path && (await exists(project, file))) return `Another file already uses the file name for ${to}. Pick a different name, or press Esc to keep ${from}.`;
+    } catch (e) {
+      report(e);
+      return null;
+    }
     await save();
     if (dirty.current) return "Save this sheet before renaming it.";
 
@@ -428,7 +437,7 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
       // Decision 0004-6: stop, name what changed, and let the undo bar put it back.
       const changed = done.map((d) => title(d.path)).join(", ") || "none";
       setUndo({ from, to, changes, scripts: done, sheet: path });
-      setError(`Rename stopped: ${(e as Error).message} Scripts already changed: ${changed}. Use Undo to put them back.`);
+      if (!lost(e)) setError(`Rename stopped: ${(e as Error).message} Scripts already changed: ${changed}. Use Undo to put them back.`);
     }
     return null;
   };
@@ -462,7 +471,7 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
       await reopen(back);
       if (skipped.length) setError(`Undo skipped files that changed since the rename: ${skipped.join(", ")}.`);
     } catch (e) {
-      setError(`Undo stopped: ${(e as Error).message}`);
+      if (!lost(e)) setError(`Undo stopped: ${(e as Error).message}`);
     }
   };
   const reloadScripts = async () => {

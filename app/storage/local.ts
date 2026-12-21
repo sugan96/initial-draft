@@ -65,6 +65,53 @@ export class LocalFolder implements Project {
     return new LocalFolder(dir, crypto.randomUUID());
   }
 
+  /**
+   * Deletes the project's own files for good, never a file the app does not know (docs/0011-delete-project.md decision 4).
+   * Order: scripts and sheets, their folders if empty, project.json, then the project folder if empty. project.json goes
+   * last of the project files, so a failure part-way leaves a project that still opens and can be deleted again.
+   * Nothing is removed with `recursive`: the browser refuses to remove a folder that still has anything in it.
+   * Returns "removed" when the folder is gone, "others" when other files kept it, "empty" when the browser would not remove it.
+   * Call access() first.
+   */
+  async delete(): Promise<"removed" | "others" | "empty"> {
+    await guard(() => this.#dir.getFileHandle("project.json")).catch((e) => {
+      throw e instanceof NotFoundError ? new Error("Not a project folder. Nothing was deleted.") : e;
+    });
+    let removed = 0;
+    const step = async (run: () => Promise<unknown>) => {
+      try {
+        await run();
+        removed++;
+      } catch (e) {
+        if (named(e, "InvalidModificationError") || named(e, "NotFoundError")) return; // a folder with other files, or already gone
+        throw removed ? new Error(`Only part of the project was deleted. Try again to finish. (${(e as Error).message})`) : e;
+      }
+    };
+    for (const [folder, ext] of [["scripts", ".fountain"], ["characters", ".md"]] as const) {
+      let dir: FileSystemDirectoryHandle;
+      try {
+        dir = await this.#dir.getDirectoryHandle(folder);
+      } catch (e) {
+        if (named(e, "NotFoundError") || named(e, "TypeMismatchError")) continue;
+        throw e;
+      }
+      const ours: string[] = [];
+      for await (const h of dir.values()) if (h.kind === "file" && (h.name.endsWith(ext) || h.name.endsWith(`${ext}.renaming`))) ours.push(h.name);
+      for (const name of ours) await step(() => dir.removeEntry(name));
+      await step(() => this.#dir.removeEntry(folder));
+    }
+    await step(() => this.#dir.removeEntry("project.json"));
+    if (!(await this.#dir.values().next()).done) return "others";
+    // remove() is not standard (Chrome 110 and later). Without it, or when it fails, the empty folder stays.
+    if (!this.#dir.remove) return "empty";
+    try {
+      await this.#dir.remove();
+      return "removed";
+    } catch {
+      return "empty";
+    }
+  }
+
   /** Adds the folder to the recent list, or moves it to the top. */
   remember(): Promise<void> {
     return touchRecent({ key: this.key, kind: this.kind, name: this.name, ref: this.#dir });

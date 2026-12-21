@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { accountEmail, DriveFolder, driveFromRecent, listProjects, newProject, quote } from "./drive.ts";
+import { accountEmail, DriveFolder, driveFromRecent, ForeignFilesError, listProjects, newProject, quote } from "./drive.ts";
 import { HttpError, SignedOutError } from "./google.ts";
 import { AlreadyExistsError, ConflictError, NotFoundError } from "./storage.ts";
 import { createProject } from "../home/project.ts";
@@ -463,4 +463,44 @@ test("accountEmail gives the account email, or null when the request fails", asy
   fake.failures.push([403, "insufficientPermissions"]);
   assert.equal(await accountEmail(d), null);
   assert.equal(await accountEmail({ ...d, token: async () => Promise.reject(new Error("offline")) }), null);
+});
+
+test("delete moves the project folder to the trash in one request, so it leaves the project list", async () => {
+  const { fake, d, p } = await project();
+  await p.write("scripts/Heist.fountain", "a", null);
+  fake.calls.length = 0;
+  await p.delete();
+  assert.deepEqual(fake.calls, ["patch"]);
+  assert.equal(fake.files.get(p.id).trashed, true);
+  assert.deepEqual(await listProjects(d), []);
+});
+
+test("delete of a folder with files added outside the app is ForeignFilesError with a link, and trashes nothing", async () => {
+  const { fake, p, waits } = await project();
+  // The real answer said "write access to the child file"; Google's guide lists appNotAuthorizedToFile.
+  for (const reason of ["appNotAuthorizedToFile", "appNotAuthorizedToChild"]) {
+    fake.failures.push([403, reason]);
+    await assert.rejects(p.delete(), (e) => e instanceof ForeignFilesError && e.url === `https://drive.google.com/drive/folders/${p.id}` && e.message.includes("Nothing was deleted."));
+  }
+  assert.equal(fake.files.get(p.id).trashed, false);
+  assert.equal(waits.length, 0);
+});
+
+test("delete: a rate-limit 403 is tried again and never shows as files added outside the app", async () => {
+  const { fake, p, waits } = await project();
+  fake.failures.push([403, "rateLimitExceeded"]);
+  await p.delete();
+  assert.equal(waits.length, 1);
+  assert.equal(fake.files.get(p.id).trashed, true);
+  const other = await project();
+  other.fake.failures.push(...Array(4).fill([403, "userRateLimitExceeded"]));
+  await assert.rejects(other.p.delete(), (e) => !(e instanceof ForeignFilesError) && e.message === "Google Drive is busy. Try again in a minute.");
+  assert.equal(other.fake.files.get(other.p.id).trashed, false);
+  fake.failures.push([403, "insufficientFilePermissions"]);
+  await assert.rejects(p.delete(), (e) => e instanceof HttpError && !(e instanceof ForeignFilesError));
+});
+
+test("delete of a folder that is gone is NotFoundError", async () => {
+  const { d } = setup();
+  await assert.rejects(new DriveFolder(d, "nope", "Heist").delete(), NotFoundError);
 });

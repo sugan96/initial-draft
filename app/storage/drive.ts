@@ -138,6 +138,19 @@ function upload(d: Drive, name: string, parent: string, text: string): Promise<I
   return json<Item>(d, `${UPLOAD}?uploadType=multipart&fields=${ITEM}`, { method: "POST", headers: { "Content-Type": `multipart/related; boundary=${b}` }, body });
 }
 
+/** The folder's page in Google Drive. */
+export const folderUrl = (id: string) => `https://drive.google.com/drive/folders/${encodeURIComponent(id)}`;
+
+/** Drive refused to trash a project folder because it holds a file the app did not create (scope drive.file). Nothing was trashed. */
+export class ForeignFilesError extends Error {
+  readonly url: string;
+  constructor(id: string) {
+    super("This folder holds files added outside Initial Draft, so Google Drive did not let the app delete it. Nothing was deleted.");
+    this.name = "ForeignFilesError";
+    this.url = folderUrl(id);
+  }
+}
+
 export class DriveFolder implements Project {
   readonly kind = "drive";
   readonly key: string;
@@ -308,6 +321,20 @@ export class DriveFolder implements Project {
     const { item, folder } = await this.#current(path);
     await call(this.#d, `${API}/${item.id}?fields=id`, { method: "PATCH", headers: JSON_BODY, body: JSON.stringify({ trashed: true }) });
     this.#drop(folder, item.id);
+  }
+
+  /**
+   * Moves the project folder to the Drive trash; Drive trashes what is inside with it (docs/0011-delete-project.md decision 3).
+   * Throws ForeignFilesError when the folder holds a file the app did not create, and NotFoundError when the folder is gone.
+   */
+  async delete(): Promise<void> {
+    try {
+      await call(this.#d, `${API}/${encodeURIComponent(this.id)}?fields=id`, { method: "PATCH", headers: JSON_BODY, body: JSON.stringify({ trashed: true }) });
+    } catch (e) {
+      // Google's error guide lists appNotAuthorizedToFile; the child-file case is not listed, so the prefix covers it too.
+      if (e instanceof HttpError && e.status === 403 && e.reason?.startsWith("appNotAuthorizedTo")) throw new ForeignFilesError(this.id);
+      throw e;
+    }
   }
 
   /** One metadata update of the name (and the parent when the folder changes). The content and its version stay. */

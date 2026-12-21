@@ -32,8 +32,14 @@ function dir(name = "Heist") {
       entries.set(n.toLowerCase(), f);
       return f;
     },
-    async removeEntry(n) {
-      if (!entries.delete(n.toLowerCase())) throw error("NotFoundError");
+    // `fail`: names whose removal throws the given error name, as a browser can.
+    fail: new Map(),
+    async removeEntry(n, opts) {
+      const e = entries.get(n.toLowerCase());
+      if (!e) throw error("NotFoundError");
+      if (self.fail.has(n)) throw error(self.fail.get(n));
+      if (e.kind === "directory" && e.entries.size && !opts?.recursive) throw error("InvalidModificationError");
+      entries.delete(n.toLowerCase());
     },
     async *values() {
       yield* entries.values();
@@ -128,4 +134,84 @@ test("rename of case only goes through a temporary name and keeps the text", asy
   await p.rename("scripts/Heist.fountain", "scripts/heist.fountain");
   assert.deepEqual(await names(p, "scripts"), ["heist.fountain"]);
   assert.equal((await p.read("scripts/heist.fountain")).text, "text");
+});
+
+// A project folder as the app makes it, with remove() as Chrome gives it: refused while the folder has anything in it.
+async function made() {
+  const root = dir();
+  root.remove = async (opts) => {
+    if (root.entries.size && !opts?.recursive) throw error("InvalidModificationError");
+    root.removed = true;
+  };
+  const p = new LocalFolder(root, "k1");
+  await p.write("project.json", '{"version":1}', null);
+  await p.write("scripts/Heist.fountain", "INT. BANK", null);
+  await p.write("scripts/Heist 2.fountain", "", null);
+  await p.write("characters/maya.md", "---", null);
+  return { root, p };
+}
+const tree = (d) => [...d.entries.values()].map((e) => (e.kind === "file" ? e.name : `${e.name}/[${tree(e).join(",")}]`)).sort();
+
+test("delete removes the project files and then the empty project folder", async () => {
+  const { root, p } = await made();
+  await p.write("scripts/Old.fountain.renaming", "x", null); // left by a rename that crashed
+  assert.equal(await p.delete(), "removed");
+  assert.deepEqual(tree(root), []);
+  assert.equal(root.removed, true);
+});
+
+test("delete keeps every file the app does not own, and the folder with them", async () => {
+  const { root, p } = await made();
+  await p.write("notes.pdf", "pdf", null);
+  await p.write("scripts/outline.txt", "outline", null);
+  await p.write("images/poster.png", "png", null);
+  assert.equal(await p.delete(), "others");
+  assert.deepEqual(tree(root), ["images/[poster.png]", "notes.pdf", "scripts/[outline.txt]"]);
+  assert.equal(root.removed, undefined);
+  assert.equal((await p.read("scripts/outline.txt")).text, "outline");
+});
+
+test("delete leaves an empty folder when the browser has no remove() or refuses it", async () => {
+  const { root, p } = await made();
+  delete root.remove;
+  assert.equal(await p.delete(), "empty");
+  assert.deepEqual(tree(root), []);
+  const again = await made();
+  again.root.remove = async () => { throw error("NoModificationAllowedError"); };
+  assert.equal(await again.p.delete(), "empty");
+});
+
+test("delete refuses a folder without project.json and deletes nothing", async () => {
+  const root = dir();
+  const p = new LocalFolder(root, "k1");
+  await p.write("scripts/Heist.fountain", "text", null);
+  await assert.rejects(p.delete(), /Not a project folder\. Nothing was deleted\./);
+  assert.deepEqual(tree(root), ["scripts/[Heist.fountain]"]);
+});
+
+test("a failure part-way keeps project.json, says so, and a second delete finishes", async () => {
+  const { root, p } = await made();
+  const scripts = root.entries.get("scripts");
+  scripts.fail.set("Heist 2.fountain", "NoModificationAllowedError"); // the second file: the first is already gone
+  await assert.rejects(p.delete(), /^Error: Only part of the project was deleted\. Try again to finish\./);
+  assert.ok(root.entries.has("project.json"), "the project still opens");
+  assert.equal((await p.read("characters/maya.md")).text, "---");
+  scripts.fail.clear();
+  assert.equal(await p.delete(), "removed");
+});
+
+test("a refusal before anything is deleted gives the browser's error and deletes nothing", async () => {
+  const { root, p } = await made();
+  const before = tree(root);
+  root.entries.get("scripts").fail.set("Heist 2.fountain", "NotAllowedError");
+  root.entries.get("scripts").fail.set("Heist.fountain", "NotAllowedError");
+  await assert.rejects(p.delete(), { name: "NotAllowedError" });
+  assert.deepEqual(tree(root), before);
+});
+
+test("access() is false when the browser refuses, so the caller deletes nothing", async () => {
+  const { root, p } = await made();
+  root.queryPermission = async () => "prompt";
+  root.requestPermission = async () => "denied";
+  assert.equal(await p.access(), false);
 });

@@ -10,6 +10,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { DriveLogo } from "@/components/drive-logo";
+import { Bar, BusyButton, Hidden, SignInButton, useShown } from "@/components/loading";
 import { createProject, nameError, openProject } from "./project";
 import { DriveFolder, type DriveProjectInfo, listProjects, myDrive, newProject } from "../storage/drive";
 import { google, isConnected, SignedOutError, signIn } from "../storage/google";
@@ -86,6 +87,8 @@ function Projects({ local }: { local: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [opened, setOpened] = useState<{ project: Opened; paper: Paper } | null>(null);
+  const [opening, setOpening] = useState<Opened | null>(null); // checked before it opens; slow on Drive
+  const openingShown = useShown(opening !== null);
   const [repick, setRepick] = useState(false); // the banner offers the folder picker
   const attempt = useRef(0); // counts open() calls, so an answer to an older request is ignored
   const [connected, setConnected] = useState<boolean | null>(null); // null until the token endpoint answers
@@ -96,10 +99,11 @@ function Projects({ local }: { local: boolean }) {
   const load = async () => setRows(await loadRows());
 
   const loadDrive = useCallback(async () => {
+    // An error stays on screen while Retry runs, so its button shows "Retrying…".
     setDrive(null);
-    setDriveError(null);
     try {
       setDrive(await listProjects(myDrive));
+      setDriveError(null);
     } catch (e) {
       if (e instanceof SignedOutError) setConnected(false);
       else setDriveError((e as Error).message);
@@ -142,26 +146,35 @@ function Projects({ local }: { local: boolean }) {
       if (!granted) return offerPicker(`The browser did not give access to ${folder.name}. Pick the folder again to give access.`);
       setError(null);
       setRepick(false);
+      setOpening(folder);
       const paper = await openProject(folder);
+      if (mine !== attempt.current) return;
       await folder.remember();
       setOpened({ project: folder, paper });
+      setOpening(null);
     } catch (e) {
       window.clearTimeout(slow);
       if (mine !== attempt.current) return;
+      setOpening(null);
       setError(`${folder.name}: ${(e as Error).message}`);
       await load();
     }
   };
 
   const openDrive = async (folder: DriveFolder) => {
-    ++attempt.current;
+    const mine = ++attempt.current;
     setError(null);
     setRepick(false);
+    setOpening(folder);
     try {
       const paper = await openProject(folder);
+      if (mine !== attempt.current) return;
       await folder.remember();
       setOpened({ project: folder, paper });
+      setOpening(null);
     } catch (e) {
+      if (mine !== attempt.current) return;
+      setOpening(null);
       if (e instanceof SignedOutError) setConnected(false);
       setError(`${folder.name}: ${(e as Error).message}`);
     }
@@ -194,7 +207,7 @@ function Projects({ local }: { local: boolean }) {
 
   const statusOf = (r: Row): Status => {
     if (r.kind === "local") return r.status;
-    if (!connected) return "signed-out";
+    if (connected === false) return "signed-out";
     // Only a loaded list can say a project is gone; while it loads or after it failed, the card stays ready.
     return drive && !drive.some((p) => p.id === r.ref) ? "missing" : "ready";
   };
@@ -205,15 +218,25 @@ function Projects({ local }: { local: boolean }) {
   };
   const openListed = (p: DriveProjectInfo) => openDrive(new DriveFolder(myDrive, p.id, p.name));
 
-  if (opened) return <ProjectScreen project={opened.project} paper={opened.paper} onClose={() => { setOpened(null); void load(); if (connected) void loadDrive(); }} />;
+  // The same key while it is checked and once it opens, so the skeleton stays and the screen is not made again.
+  if (opened) return <ProjectScreen key={opened.project.key} project={opened.project} paper={opened.paper} onClose={() => { setOpened(null); void load(); if (connected) void loadDrive(); }} />;
+  if (opening && openingShown) return <ProjectScreen key={opening.key} project={opening} onClose={() => { ++attempt.current; setOpening(null); }} />;
 
-  if (rows === null || connected === null) return null;
+  // Until the first connection check answers, the layout of these screens is not known (decision 9).
+  if (rows === null || (connected === null && (!local || rows.length === 0))) {
+    return (
+      <>
+        <Header />
+        <HomeSkeleton />
+      </>
+    );
+  }
 
   const banners = (
     <>
       {signInFailed && (
         <ErrorBanner message="Google sign-in did not finish. Try again." onClose={() => setSignInFailed(false)}>
-          <Button variant="outline" size="sm" className="flex-none" onClick={signIn}><DriveLogo size={14} />Connect Google Drive</Button>
+          <SignInButton variant="outline" size="sm" className="flex-none"><DriveLogo size={14} />Connect Google Drive</SignInButton>
         </ErrorBanner>
       )}
       {error && (
@@ -228,7 +251,7 @@ function Projects({ local }: { local: boolean }) {
       open={creating}
       onOpenChange={setCreating}
       local={local}
-      connected={connected}
+      connected={!!connected}
       onCreated={async (folder) => {
         setCreating(false);
         await folder.remember();
@@ -284,16 +307,16 @@ function Projects({ local }: { local: boolean }) {
               <ProjectCard key={r.key} row={r} status={statusOf(r)} showWhere={showWhere} onOpen={() => openRow(r)} onRemove={() => remove(r.key)} />
             ))}
           </ul>
-          {connected ? (
+          {connected !== false ? (
             <section aria-labelledby="gd-title" className="flex flex-col gap-3">
-              <div className="flex items-end justify-between gap-4">
+              <div className="flex min-h-8 items-end justify-between gap-4">
                 <div className="flex flex-col gap-1">
                   <h2 id="gd-title" className="flex items-center gap-2 text-lg font-semibold tracking-tight"><DriveLogo size={18} />Google Drive</h2>
-                  {!drive && !driveError && <p className="text-sm text-zinc-600">Loading your projects…</p>}
                 </div>
-                <Button variant="ghost" size="sm" className="text-[13px] text-zinc-600" onClick={disconnect}>Disconnect</Button>
+                {connected && <BusyButton variant="ghost" size="sm" className="text-[13px] text-zinc-600" busyText="Disconnecting…" onClick={disconnect}>Disconnect</BusyButton>}
               </div>
-              <DriveList {...driveList} rows />
+              {/* While the first check runs, the list area waits as if it loads. */}
+              <DriveList {...driveList} projects={connected ? drive : null} rows />
             </section>
           ) : (
             <section aria-labelledby="gd-title" className="flex items-center gap-4 rounded-xl border border-[#E8E8E6] bg-white px-6 py-5">
@@ -302,7 +325,7 @@ function Projects({ local }: { local: boolean }) {
                 <h2 id="gd-title" className="text-[15px] font-semibold">Google Drive</h2>
                 <p className="text-sm text-zinc-600">Keep projects in your Google Drive and open them on any device.</p>
               </div>
-              <Button variant="outline" className="h-10" onClick={signIn}>Connect Google Drive</Button>
+              <SignInButton variant="outline" className="h-10">Connect Google Drive</SignInButton>
             </section>
           )}
           <p className="border-t border-[#EBEBE9] pt-2 text-[13px] text-zinc-600">
@@ -410,6 +433,41 @@ function ProjectCard({ row, status, showWhere, onOpen, onRemove }: { row: Row; s
   );
 }
 
+// Skeleton rows for the Drive project list (docs/design/home/drive-list-states.html).
+function ListSkeleton({ label = "Loading your Google Drive projects" }: { label?: string }) {
+  if (!useShown(true)) return null;
+  return (
+    <div aria-busy="true" className={`overflow-hidden ${BOX}`}>
+      <Hidden>{label}</Hidden>
+      {[[120, 84], [150, 72], [96, 90]].map(([a, b]) => (
+        <div key={a} className="flex h-14 items-center gap-3 border-b border-[#EDEDEB] px-4 last:border-b-0">
+          <Bar className="size-4 rounded" />
+          <Bar className="h-2.5 rounded-[5px]" style={{ width: a }} />
+          <Bar className="ml-auto h-2.5 rounded-[5px]" style={{ width: b }} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// Before the first connection check answers: the title, the main button and the list, as skeletons (docs/design/home/loading-states.html).
+function HomeSkeleton() {
+  if (!useShown(true)) return null;
+  return (
+    <main aria-busy="true" className="mx-auto flex w-full max-w-[1120px] flex-col gap-5 px-4 pb-10 pt-7 sm:gap-8 sm:px-8 sm:pb-16 sm:pt-14">
+      <Hidden>Loading</Hidden>
+      <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
+        <div className="flex flex-col gap-2.5">
+          <Bar className="h-[26px] w-[130px] rounded-md sm:h-[30px]" />
+          <Bar className="h-3 w-[200px] rounded-[5px]" />
+        </div>
+        <Bar className="h-11 w-full rounded-lg sm:h-10 sm:w-[140px]" />
+      </div>
+      <ListSkeleton label="Loading" />
+    </main>
+  );
+}
+
 type DriveListProps = { projects: DriveProjectInfo[] | null; error: string | null; onOpen: (p: DriveProjectInfo) => void; onRetry: () => void };
 const BOX = "rounded-xl border border-[#E8E8E6] bg-white shadow-[0_1px_2px_rgba(16,16,20,0.04)]";
 
@@ -420,24 +478,11 @@ function DriveList({ projects, error, onOpen, onRetry, rows = false }: DriveList
     return (
       <div role="alert" className="flex items-center gap-3 rounded-lg border border-red-200 bg-red-50 py-3 pl-4 pr-3 text-sm text-red-900">
         <span className="flex-1">{error}</span>
-        <Button variant="outline" size="sm" className="flex-none" onClick={onRetry}><RotateCw aria-hidden />Retry</Button>
+        <BusyButton variant="outline" size="sm" className="flex-none" busyText="Retrying…" onClick={onRetry}><RotateCw aria-hidden />Retry</BusyButton>
       </div>
     );
   }
-  if (!projects) {
-    const bar = "h-2.5 rounded-[5px] bg-[#EDEDEB]";
-    return (
-      <div aria-busy="true" className={`overflow-hidden ${BOX}`}>
-        {[[120, 84], [150, 72], [96, 90]].map(([a, b]) => (
-          <div key={a} className="flex h-14 items-center gap-3 border-b border-[#EDEDEB] px-4 last:border-b-0">
-            <div className="size-4 rounded bg-[#EDEDEB]" />
-            <div className={bar} style={{ width: a }} />
-            <div className={`${bar} ml-auto`} style={{ width: b }} />
-          </div>
-        ))}
-      </div>
-    );
-  }
+  if (!projects) return <ListSkeleton />;
   if (projects.length === 0) {
     return (
       <div className={`flex flex-col items-center gap-1.5 px-6 py-8 text-center ${BOX}`}>
@@ -489,7 +534,7 @@ function DriveOnly({ banners, onNew, onDisconnect, ...list }: DriveListProps & {
       <DriveList {...list} />
       <div className="flex flex-col items-start gap-1.5 border-t border-[#EBEBE9] pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:pt-2">
         <p className="text-[13px] leading-normal text-zinc-600">{LOCAL_BROWSERS}</p>
-        <Button variant="ghost" className="-ml-4 h-11 flex-none text-[13px] text-zinc-600 sm:ml-0 sm:h-8" onClick={onDisconnect}>Disconnect</Button>
+        <BusyButton variant="ghost" className="-ml-4 h-11 flex-none text-[13px] text-zinc-600 sm:ml-0 sm:h-8" busyText="Disconnecting…" onClick={onDisconnect}>Disconnect</BusyButton>
       </div>
     </main>
   );
@@ -508,7 +553,7 @@ function NoFolders({ banners }: { banners: ReactNode }) {
             <p className="text-[15px] leading-relaxed text-zinc-600">Keep projects in your Google Drive and open them on any device.</p>
           </div>
           <div className="flex flex-col gap-2.5">
-            <Button className="h-11 text-[15px]" onClick={signIn}>Connect Google Drive</Button>
+            <SignInButton className="h-11 text-[15px]">Connect Google Drive</SignInButton>
             <p className="text-[13px] leading-normal text-zinc-600">Initial Draft can open only the files it creates in your Google Drive.</p>
           </div>
         </div>
@@ -645,7 +690,7 @@ function NewProjectDialog({ open, onOpenChange, onCreated, local, connected }: {
             {toDrive && !connected ? (
               <div className="flex items-center gap-3.5 rounded-[10px] border border-[#E4E4E2] bg-[#FAFAF9] p-3.5">
                 <p className="flex-1 text-[13px] leading-normal text-zinc-700">Connect Google Drive to create the project there. Google asks you to sign in, then brings you back here.</p>
-                <Button type="button" className="h-9 flex-none text-[13px]" onClick={signIn}>Connect Google Drive</Button>
+                <SignInButton type="button" className="h-9 flex-none text-[13px]">Connect Google Drive</SignInButton>
               </div>
             ) : (
               <div className="flex flex-col gap-1.5">
@@ -681,7 +726,7 @@ function NewProjectDialog({ open, onOpenChange, onCreated, local, connected }: {
           </div>
           <DialogFooter className="border-t border-[#EDEDEB] bg-[#FAFAF9] px-6 py-3.5">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={busy || !trimmed || !!nameProblem || (toDrive ? !connected : !parent)}>{busy ? "Creating…" : "Create project"}</Button>
+            <BusyButton type="submit" busy={busy} busyText="Creating…" disabled={!trimmed || !!nameProblem || (toDrive ? !connected : !parent)}>Create project</BusyButton>
           </DialogFooter>
         </form>
       </DialogContent>

@@ -1,5 +1,5 @@
 // Create and open project folders (docs/0003-project-format.md decision 1).
-import { NotFoundError, type Project } from "../storage/storage.ts";
+import { AlreadyExistsError, NotFoundError, type Project } from "../storage/storage.ts";
 
 export const FORMAT_VERSION = 1;
 
@@ -13,37 +13,20 @@ export function nameError(raw: string): string | null {
   return null;
 }
 
-async function has(dir: FileSystemDirectoryHandle, name: string): Promise<boolean> {
-  try {
-    await dir.getDirectoryHandle(name);
-    return true;
-  } catch (e) {
-    const err = e as DOMException;
-    if (err.name === "NotFoundError") return false;
-    if (err.name === "TypeMismatchError") return true; // a file with that name
-    throw e;
-  }
-}
-
-async function writeText(dir: FileSystemDirectoryHandle, name: string, text: string) {
-  const file = await dir.getFileHandle(name, { create: true });
-  const w = await file.createWritable();
-  await w.write(text);
-  await w.close();
-}
-
-/** Creates `<name>/` inside `parent` with project.json, scripts/<name>.fountain and characters/. */
-export async function createProject(parent: FileSystemDirectoryHandle, raw: string): Promise<FileSystemDirectoryHandle> {
+/**
+ * Makes a project with the layout of decision 1: project.json, scripts/<name>.fountain and characters/.
+ * `make` creates the empty project folder, with scripts/ and characters/, and throws AlreadyExistsError when the name is taken.
+ */
+export async function createProject<P extends Project>(raw: string, make: (name: string) => Promise<P>): Promise<P> {
   const error = nameError(raw);
   if (error) throw new Error(error);
   const name = raw.trim();
-  if (await has(parent, name)) throw new Error(`"${name}" already exists in this folder. Choose another name.`);
-  const dir = await parent.getDirectoryHandle(name, { create: true });
-  await writeText(dir, "project.json", JSON.stringify({ version: FORMAT_VERSION, paper: "a4" }) + "\n");
-  const scripts = await dir.getDirectoryHandle("scripts", { create: true });
-  await writeText(scripts, `${name}.fountain`, "");
-  await dir.getDirectoryHandle("characters", { create: true });
-  return dir;
+  const p = await make(name).catch((e) => {
+    throw e instanceof AlreadyExistsError ? new Error(`"${name}" already exists in this folder. Choose another name.`) : e;
+  });
+  await p.write("project.json", JSON.stringify({ version: FORMAT_VERSION, paper: "a4" }) + "\n", null);
+  await p.write(`scripts/${name}.fountain`, "", null);
+  return p;
 }
 
 async function readJson(p: Project): Promise<Record<string, unknown>> {

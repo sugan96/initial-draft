@@ -9,7 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { createProject, nameError, projectError } from "./project";
-import { folderFrom, type LocalFolder } from "../storage/local";
+import { fromRecent, type LocalFolder, localSupported, pickFolder } from "../storage/local";
 import { listRecent, removeRecent, type Recent } from "../storage/recent";
 import { ProjectScreen } from "../project/screen";
 
@@ -17,14 +17,13 @@ type Status = "ready" | "needs-access" | "missing";
 type Row = Recent & { status: Status; opened: string };
 
 const SCRIPT_FONT = "font-[family-name:var(--font-script)]";
-const RW = { mode: "readwrite" } as const;
 // How long to wait for the browser's answer to a permission request before offering the folder picker.
 const ASK_HINT_MS = 2000;
 
 // null on the server (static build), then the real answer in the browser.
 const noop = () => () => {};
 function useSupported(): boolean | null {
-  return useSyncExternalStore(noop, () => "showDirectoryPicker" in window, () => null);
+  return useSyncExternalStore(noop, localSupported, () => null);
 }
 
 const rtf = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
@@ -35,22 +34,10 @@ function ago(t: number): string {
   return "just now";
 }
 
-async function statusOf(handle: FileSystemDirectoryHandle): Promise<Status> {
-  if ((await handle.queryPermission(RW)) !== "granted") return "needs-access";
-  try {
-    await handle.getFileHandle("project.json");
-    return "ready";
-  } catch {
-    return "missing";
-  }
-}
-
 async function loadRows(): Promise<Row[]> {
   const recent = await listRecent();
-  return Promise.all(recent.map(async (r) => ({ ...r, status: await statusOf(r.ref as FileSystemDirectoryHandle), opened: ago(r.openedAt) })));
+  return Promise.all(recent.map(async (r) => ({ ...r, status: await fromRecent(r).status(), opened: ago(r.openedAt) })));
 }
-
-const isAbort =(e: unknown) => (e as DOMException)?.name === "AbortError";
 
 export function Home() {
   const supported = useSupported();
@@ -99,7 +86,7 @@ function Projects() {
   // reliable: Arc does not show it, and Chrome skips it when file editing is blocked for the site or the dialog
   // was dismissed several times. The request then answers "not granted" or never answers. The folder picker
   // gives access in every supported browser, so the banner offers it in both cases.
-  const open = async (handle: FileSystemDirectoryHandle) => {
+  const open = async (folder: LocalFolder) => {
     const mine = ++attempt.current;
     const offerPicker = (message: string) => {
       setError(message);
@@ -108,19 +95,18 @@ function Projects() {
     setError(null);
     setRepick(false);
     const slow = window.setTimeout(() => {
-      if (mine === attempt.current) offerPicker(`Waiting for the browser to ask for access to ${handle.name}. If no dialog shows, pick the folder again.`);
+      if (mine === attempt.current) offerPicker(`Waiting for the browser to ask for access to ${folder.name}. If no dialog shows, pick the folder again.`);
     }, ASK_HINT_MS);
     try {
-      const granted = (await handle.queryPermission(RW)) === "granted" || (await handle.requestPermission(RW)) === "granted";
+      const granted = await folder.access();
       window.clearTimeout(slow);
       if (mine !== attempt.current) return; // the writer picked a folder while this request was waiting
-      if (!granted) return offerPicker(`The browser did not give access to ${handle.name}. Pick the folder again to give access.`);
+      if (!granted) return offerPicker(`The browser did not give access to ${folder.name}. Pick the folder again to give access.`);
       setError(null);
       setRepick(false);
-      const folder = await folderFrom(handle);
       const problem = await projectError(folder);
       if (problem) {
-        setError(`${handle.name}: ${problem}`);
+        setError(`${folder.name}: ${problem}`);
         await load();
         return;
       }
@@ -129,16 +115,17 @@ function Projects() {
     } catch (e) {
       window.clearTimeout(slow);
       if (mine !== attempt.current) return;
-      setError(`${handle.name}: ${(e as Error).message}`);
+      setError(`${folder.name}: ${(e as Error).message}`);
       await load();
     }
   };
 
   const openFolder = async () => {
     try {
-      await open(await window.showDirectoryPicker({ ...RW, id: "open-project" }));
+      const folder = await pickFolder("open-project");
+      if (folder) await open(folder);
     } catch (e) {
-      if (!isAbort(e)) setError((e as Error).message);
+      setError((e as Error).message);
     }
   };
 
@@ -178,7 +165,7 @@ function Projects() {
               </button>
             </li>
             {rows.map((r) => (
-              <ProjectCard key={r.key} row={r} onOpen={() => open(r.ref as FileSystemDirectoryHandle)} onRemove={() => remove(r.key)} />
+              <ProjectCard key={r.key} row={r} onOpen={() => open(fromRecent(r))} onRemove={() => remove(r.key)} />
             ))}
           </ul>
           <p className="border-t border-[#EBEBE9] pt-2 text-[13px] text-zinc-600">Each project is a folder on your computer. This list is kept only in this browser.</p>
@@ -190,9 +177,8 @@ function Projects() {
       <NewProjectDialog
         open={creating}
         onOpenChange={setCreating}
-        onCreated={async (handle) => {
+        onCreated={async (folder) => {
           setCreating(false);
-          const folder = await folderFrom(handle);
           await folder.remember();
           setOpened(folder);
         }}
@@ -316,9 +302,9 @@ function Empty({ onNew, onOpen }: { onNew: () => void; onOpen: () => void }) {
   );
 }
 
-function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (o: boolean) => void; onCreated: (h: FileSystemDirectoryHandle) => void }) {
+function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (o: boolean) => void; onCreated: (folder: LocalFolder) => void }) {
   const [name, setName] = useState("");
-  const [parent, setParent] = useState<FileSystemDirectoryHandle | null>(null);
+  const [parent, setParent] = useState<LocalFolder | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const trimmed = name.trim();
@@ -326,10 +312,12 @@ function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; on
 
   const choose = async () => {
     try {
-      setParent(await window.showDirectoryPicker({ ...RW, id: "new-project" }));
+      const folder = await pickFolder("new-project");
+      if (!folder) return;
+      setParent(folder);
       setError(null);
     } catch (e) {
-      if (!isAbort(e)) setError((e as Error).message);
+      setError((e as Error).message);
     }
   };
 
@@ -339,10 +327,10 @@ function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; on
     setBusy(true);
     setError(null);
     try {
-      const handle = await createProject(parent, name);
+      const folder = await createProject(name, (n) => parent.newFolder(n));
       setName("");
       setParent(null);
-      onCreated(handle);
+      onCreated(folder);
     } catch (err) {
       setError((err as Error).message);
     } finally {

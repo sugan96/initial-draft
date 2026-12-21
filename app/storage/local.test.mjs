@@ -110,6 +110,18 @@ test("rename moves the text and refuses a taken name", async () => {
   assert.deepEqual(await p.read("scripts/Job.fountain"), { text: "text", version: v });
 });
 
+test("newFolder makes the project folder with scripts and characters, and refuses a taken name", async () => {
+  const parent = dir("Writing");
+  const folder = await new LocalFolder(parent, "k0").newFolder("Heist");
+  assert.equal(folder.name, "Heist");
+  assert.notEqual(folder.key, "k0");
+  const made = parent.entries.get("heist");
+  assert.deepEqual([...made.entries.values()].map((e) => `${e.kind} ${e.name}`), ["directory scripts", "directory characters"]);
+  await assert.rejects(new LocalFolder(parent, "k0").newFolder("HEIST"), AlreadyExistsError);
+  await parent.getFileHandle("notes", { create: true });
+  await assert.rejects(new LocalFolder(parent, "k0").newFolder("notes"), AlreadyExistsError);
+});
+
 test("rename of case only goes through a temporary name and keeps the text", async () => {
   const p = project();
   await p.write("scripts/Heist.fountain", "text", null);

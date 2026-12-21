@@ -3,6 +3,7 @@
 import { listRecent, type Recent, touchRecent } from "./recent.ts";
 import { AlreadyExistsError, ConflictError, type Entry, type Loaded, NotFoundError, type Project, split } from "./storage.ts";
 
+const RW = { mode: "readwrite" } as const;
 const version = (f: File) => String(f.lastModified);
 const named = (e: unknown, name: string) => (e as DOMException)?.name === name;
 
@@ -37,6 +38,31 @@ export class LocalFolder implements Project {
     this.#dir = dir;
     this.key = key;
     this.name = dir.name;
+  }
+
+  /** "needs-access" when the browser must ask the writer again, "missing" when the folder has no project.json. */
+  async status(): Promise<"ready" | "needs-access" | "missing"> {
+    if ((await this.#dir.queryPermission(RW)) !== "granted") return "needs-access";
+    try {
+      await this.#dir.getFileHandle("project.json");
+      return "ready";
+    } catch {
+      return "missing";
+    }
+  }
+
+  /** Asks the browser for read-write access when it is not given yet. Some browsers never answer (see home.tsx). */
+  async access(): Promise<boolean> {
+    return (await this.#dir.queryPermission(RW)) === "granted" || (await this.#dir.requestPermission(RW)) === "granted";
+  }
+
+  /** Makes `<name>/` with scripts/ and characters/ inside this folder. Throws AlreadyExistsError when the name is taken. */
+  async newFolder(name: string): Promise<LocalFolder> {
+    if (await has(this.#dir, name)) throw new AlreadyExistsError();
+    const dir = await this.#dir.getDirectoryHandle(name, { create: true });
+    await dir.getDirectoryHandle("scripts", { create: true });
+    await dir.getDirectoryHandle("characters", { create: true });
+    return new LocalFolder(dir, crypto.randomUUID());
   }
 
   /** Adds the folder to the recent list, or moves it to the top. */
@@ -132,7 +158,7 @@ export class LocalFolder implements Project {
  * A folder the writer picked. A folder handle has no id, so a folder already in the recent list keeps
  * the key it has there, and a new folder gets a new key.
  */
-export async function folderFrom(handle: FileSystemDirectoryHandle): Promise<LocalFolder> {
+async function folderFrom(handle: FileSystemDirectoryHandle): Promise<LocalFolder> {
   for (const r of await listRecent()) {
     if (r.kind === "local" && (await (r.ref as FileSystemDirectoryHandle).isSameEntry(handle))) return new LocalFolder(handle, r.key);
   }
@@ -141,3 +167,16 @@ export async function folderFrom(handle: FileSystemDirectoryHandle): Promise<Loc
 
 /** A local project from the recent list. */
 export const fromRecent = (r: Recent) => new LocalFolder(r.ref as FileSystemDirectoryHandle, r.key);
+
+/** Local folders need the File System Access API (docs/0002-storage-byos.md decision 2). */
+export const localSupported = () => "showDirectoryPicker" in window;
+
+/** Shows the browser's folder picker. Null when the writer closes it. */
+export async function pickFolder(id: "open-project" | "new-project"): Promise<LocalFolder | null> {
+  try {
+    return await folderFrom(await window.showDirectoryPicker({ ...RW, id }));
+  } catch (e) {
+    if (named(e, "AbortError")) return null;
+    throw e;
+  }
+}

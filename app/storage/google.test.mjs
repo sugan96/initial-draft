@@ -66,6 +66,22 @@ test("sign-out forgets the token", async () => {
   assert.deepEqual(e.calls, ["POST /api/auth/token", "POST /api/auth/signout", "POST /api/auth/token"]);
 });
 
+test("a failed sign-out keeps the token, so the writer stays connected", async () => {
+  const e = endpoint(ok("t1"), [503], ok("t2"));
+  const s = tokenSource(e.fetch, () => 0);
+  await s.token();
+  await assert.rejects(s.signOut(), (err) => err instanceof HttpError && err.status === 503 && err.message === "Could not disconnect Google Drive. Try again.");
+  assert.equal(await s.token(), "t1");
+  const offline = tokenSource(async (url) => {
+    if (url === "/api/auth/signout") throw new TypeError("offline");
+    return new Response(JSON.stringify({ access_token: "t1", expires_in: 3600 }));
+  }, () => 0);
+  await offline.token();
+  await assert.rejects(offline.signOut(), HttpError);
+  assert.equal(await offline.token(), "t1");
+  assert.deepEqual(e.calls, ["POST /api/auth/token", "POST /api/auth/signout"]);
+});
+
 test("connected only when a token comes back; a 401, a 404 or a network failure is not connected", async () => {
   assert.equal(await isConnected(tokenSource(endpoint(ok("t1")).fetch).token), true);
   assert.equal(await isConnected(tokenSource(endpoint([401]).fetch).token), false);

@@ -55,11 +55,18 @@ export function tokenSource(get: typeof fetch = (u, i) => fetch(u, i), now: () =
     return pending;
   };
 
-  /** Ends the sign-in at Google and forgets the token. */
+  /**
+   * Ends the sign-in at Google and forgets the token. If the request fails the cookie is still there,
+   * so the token is kept and the writer stays connected (docs/0010-google-drive.md decision 7).
+   */
   async function signOut(): Promise<void> {
+    const failed = "Could not disconnect Google Drive. Try again.";
+    const res = await get("/api/auth/signout", { method: "POST", credentials: "same-origin" }).catch(() => {
+      throw new HttpError(0, failed);
+    });
+    if (!res.ok) throw new HttpError(res.status, failed);
     token = null;
-    const res = await get("/api/auth/signout", { method: "POST", credentials: "same-origin" });
-    if (!res.ok) throw new HttpError(res.status, "Could not sign out of Google Drive. Try again.");
+    until = 0;
   }
 
   return { token: read, signOut };

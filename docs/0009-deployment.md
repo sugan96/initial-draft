@@ -11,7 +11,7 @@ The app is a static export (decision 0002-5). It needs a public URL, and a deplo
 
 ### 1. Served by a Cloudflare Worker with static assets only
 
-`wrangler.jsonc` names the Worker `write-script` and points its assets at `out/`, the folder `next build` writes. The Worker has no script.
+`wrangler.jsonc` names the Worker `initial-draft` and points its assets at `out/`, the folder `next build` writes. The Worker has no script.
 
 - Why Workers and not Pages: see decision 0002-5.
 - A URL that matches no file gets `404.html` with status 404 (`not_found_handling: "404-page"`).

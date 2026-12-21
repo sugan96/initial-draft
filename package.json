@@ -4,9 +4,11 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:worker": "wrangler dev --infer-origin-from-routes=false",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node --test 'app/**/*.test.mjs' 'worker/**/*.test.mjs'"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",

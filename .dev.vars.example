@@ -1,0 +1,7 @@
+# Copy to .dev.vars for `pnpm build && pnpm dev:worker` (docs/0010-google-drive.md decision 7).
+# .dev.vars is ignored by git. Never commit real values.
+# Optional: overrides the GOOGLE_CLIENT_ID in wrangler.jsonc.
+GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=your-client-secret
+# Generate with: openssl rand -base64 32
+COOKIE_KEY=replace-with-32-random-bytes-base64

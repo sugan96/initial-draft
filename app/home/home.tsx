@@ -9,7 +9,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { createProject, nameError, projectError } from "./project";
-import { listRecent, removeRecent, touchRecent, type Recent } from "./recent";
+import { folderFrom } from "../storage/local";
+import { listRecent, removeRecent, type Recent } from "../storage/recent";
 import { ProjectScreen } from "../project/screen";
 
 type Status = "ready" | "needs-access" | "missing";
@@ -46,7 +47,7 @@ async function statusOf(handle: FileSystemDirectoryHandle): Promise<Status> {
 
 async function loadRows(): Promise<Row[]> {
   const recent = await listRecent();
-  return Promise.all(recent.map(async (r) => ({ ...r, status: await statusOf(r.handle), opened: ago(r.openedAt) })));
+  return Promise.all(recent.map(async (r) => ({ ...r, status: await statusOf(r.ref as FileSystemDirectoryHandle), opened: ago(r.openedAt) })));
 }
 
 const isAbort =(e: unknown) => (e as DOMException)?.name === "AbortError";
@@ -122,7 +123,7 @@ function Projects() {
         await load();
         return;
       }
-      await touchRecent(handle);
+      await (await folderFrom(handle)).remember();
       setOpened(handle);
     } catch (e) {
       window.clearTimeout(slow);
@@ -140,8 +141,8 @@ function Projects() {
     }
   };
 
-  const remove = async (id: number) => {
-    await removeRecent(id);
+  const remove = async (key: string) => {
+    await removeRecent(key);
     await load();
   };
 
@@ -176,7 +177,7 @@ function Projects() {
               </button>
             </li>
             {rows.map((r) => (
-              <ProjectCard key={r.id} row={r} onOpen={() => open(r.handle)} onRemove={() => remove(r.id)} />
+              <ProjectCard key={r.key} row={r} onOpen={() => open(r.ref as FileSystemDirectoryHandle)} onRemove={() => remove(r.key)} />
             ))}
           </ul>
           <p className="border-t border-[#EBEBE9] pt-2 text-[13px] text-zinc-600">Each project is a folder on your computer. This list is kept only in this browser.</p>
@@ -190,7 +191,7 @@ function Projects() {
         onOpenChange={setCreating}
         onCreated={async (handle) => {
           setCreating(false);
-          await touchRecent(handle);
+          await (await folderFrom(handle)).remember();
           setOpened(handle);
         }}
       />

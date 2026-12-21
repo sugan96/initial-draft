@@ -1,5 +1,6 @@
 // A project in a folder on the writer's computer, through the File System Access API
 // (docs/0002-storage-byos.md decisions 1 and 3, docs/0010-google-drive.md decision 1).
+import { listRecent, type Recent, touchRecent } from "./recent.ts";
 import { AlreadyExistsError, ConflictError, type Entry, type Loaded, NotFoundError, type Project, split } from "./storage.ts";
 
 const version = (f: File) => String(f.lastModified);
@@ -36,6 +37,11 @@ export class LocalFolder implements Project {
     this.#dir = dir;
     this.key = key;
     this.name = dir.name;
+  }
+
+  /** Adds the folder to the recent list, or moves it to the top. */
+  remember(): Promise<void> {
+    return touchRecent({ key: this.key, kind: this.kind, name: this.name, ref: this.#dir });
   }
 
   async #folder(path: string, create: boolean): Promise<FileSystemDirectoryHandle> {
@@ -121,3 +127,17 @@ export class LocalFolder implements Project {
     return next;
   }
 }
+
+/**
+ * A folder the writer picked. A folder handle has no id, so a folder already in the recent list keeps
+ * the key it has there, and a new folder gets a new key.
+ */
+export async function folderFrom(handle: FileSystemDirectoryHandle): Promise<LocalFolder> {
+  for (const r of await listRecent()) {
+    if (r.kind === "local" && (await (r.ref as FileSystemDirectoryHandle).isSameEntry(handle))) return new LocalFolder(handle, r.key);
+  }
+  return new LocalFolder(handle, crypto.randomUUID());
+}
+
+/** A local project from the recent list. */
+export const fromRecent = (r: Recent) => new LocalFolder(r.ref as FileSystemDirectoryHandle, r.key);

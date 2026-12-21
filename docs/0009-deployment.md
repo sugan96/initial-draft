@@ -23,7 +23,7 @@ The app is a static export (decision 0002-5). It needs a public URL, and a deplo
 - The app is served at `theinitialdraft.com`, a custom domain set in `wrangler.jsonc`. Cloudflare creates the DNS record and the certificate on deploy. The `theinitialdraft.com` zone is in the same Cloudflare account. In CI, `wrangler deploy` does not ask before it replaces an existing DNS record on the hostname or takes the hostname from another Worker.
 - The `workers.dev` URL and preview URLs are off, so the live app has one origin. Storage is per origin (decision 0002-4 note), and a second URL would have its own recent list and drafts.
 - Until 2026-12-21 the app was at `initial-draft.sugan.xyz`. `wrangler.jsonc` no longer lists that address. After the first deploy to the new domain, check in the Cloudflare dashboard that it is detached from the Worker. The recent list and drafts kept in the browser there did not move; project folders are not affected.
-- `www.theinitialdraft.com` is not set up.
+- `www.theinitialdraft.com` redirects to `theinitialdraft.com` with status 301 and keeps the query string. It is set up in the Cloudflare dashboard, not in this repository and not in `wrangler.jsonc`: a proxied placeholder DNS record for `www`, so the request reaches Cloudflare, and a Redirect Rule named "Redirect from WWW to root" on the `theinitialdraft.com` zone.
 
 ### 2. GitHub Actions deploys `master` to the live site and `dev` to the staging site
 

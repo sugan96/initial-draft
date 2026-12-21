@@ -3,8 +3,9 @@
 // Project screen: script list, editor, autosave with conflict check (docs/0002-storage-byos.md decision 3,
 // docs/0003-project-format.md decision 1). Design: docs/design/project/.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Check, ChevronDown, ChevronLeft, Download, FileText, MoreHorizontal, Pencil, Plus, Trash2, X } from "lucide-react";
+import { AlertTriangle, Check, CloudOff, ChevronDown, ChevronLeft, Download, FileText, MoreHorizontal, Pencil, Plus, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DriveLogo } from "@/components/drive-logo";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import Editor from "../editor/editor";
@@ -16,9 +17,11 @@ import { deleteDraft, findDraft, putDraft } from "./drafts";
 import { exportPdf } from "./pdf";
 import { saveCopy } from "./save";
 import { byName, scriptNameError } from "./scripts";
+import { SignedOutError, signIn } from "../storage/google";
 import { AlreadyExistsError, ConflictError, type Entry, NotFoundError, type Project, split } from "../storage/storage";
 
-type Status = "saved" | "unsaved" | "saving" | "conflict" | "error";
+// "signed-out": the Google sign-in ended, so a Drive project cannot save (docs/0010-google-drive.md decision 7).
+type Status = "saved" | "unsaved" | "saving" | "conflict" | "error" | "signed-out";
 // Files are named by path inside the project (docs/0010-google-drive.md decision 1).
 type Doc = { path: string; name: string; text: string; key: number };
 type CharacterFile = { path: string; name: string };
@@ -31,6 +34,7 @@ const STATUS: Record<Status, { label: string; dot: string; pill: string }> = {
   saving: { label: "Saving…", dot: "bg-zinc-400", pill: "bg-[#F4F4F2] text-zinc-700" },
   conflict: { label: "Not saved", dot: "bg-red-600", pill: "bg-red-50 text-red-800" },
   error: { label: "Save failed", dot: "bg-red-600", pill: "bg-red-50 text-red-800" },
+  "signed-out": { label: "Not saved", dot: "bg-red-600", pill: "bg-red-50 text-red-800" },
 };
 const PAPER_LABEL: Record<Paper, string> = { a4: "A4", letter: "US Letter" };
 
@@ -142,11 +146,28 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
   const dirty = useRef(false); // text not yet on disk
   const blocked = useRef(false); // conflict: autosave stopped for this file
   const timer = useRef<number | undefined>(undefined);
+  const signedOut = useRef(false); // autosave paused until the writer signs in again; edits go to the draft
+  const drive = project.kind === "drive";
+
+  // A sign-out shows the reconnect banner instead of an error. Returns true when it was one.
+  const lost = useCallback((e: unknown): boolean => {
+    if (!(e instanceof SignedOutError)) return false;
+    window.clearTimeout(timer.current);
+    signedOut.current = true;
+    setStatus("signed-out");
+    return true;
+  }, []);
 
   const fail = useCallback((e: unknown) => {
+    if (lost(e)) return;
     setStatus("error");
     setError((e as Error).message);
-  }, []);
+  }, [lost]);
+
+  // For actions other than saving the open file: show the message, or the reconnect banner.
+  const report = useCallback((e: unknown) => {
+    if (!lost(e)) setError((e as Error).message);
+  }, [lost]);
 
   // Load a script, restoring a draft of unsaved edits when one exists.
   // Returns true when a restored draft is waiting to be saved.
@@ -171,15 +192,15 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
     if (sheet) setMode(initialMode(text.current));
     else setUsed((u) => withSpeakers(u, path, text.current));
     setDoc({ path, name: sheet ? characterName(path, text.current) : title(path), text: text.current, key: Date.now() });
-    setStatus(next);
+    setStatus(signedOut.current ? "signed-out" : next);
     setError(null);
-    return next === "unsaved";
+    return next === "unsaved" && !signedOut.current;
   }, [project]);
 
   const save = useCallback(async () => {
     window.clearTimeout(timer.current);
     const path = current.current;
-    if (!path || !dirty.current || blocked.current) return;
+    if (!path || !dirty.current || blocked.current || signedOut.current) return;
     const snapshot = text.current;
     setStatus("saving");
     try {
@@ -208,7 +229,7 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
     putDraft(project.key, path, t, base.current).catch(fail);
     // ponytail: re-parses the script on every keystroke, like the editor layout (1-2 ms for 80 pages).
     if (!isSheet(path)) setUsed((u) => withSpeakers(u, path, t));
-    if (blocked.current) return;
+    if (blocked.current || signedOut.current) return;
     setStatus("unsaved");
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(save, SAVE_DELAY_MS);
@@ -217,7 +238,7 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
   // On focus: reload a file changed on disk, or flag a conflict when we have unsaved edits.
   const check = useCallback(async () => {
     const path = current.current;
-    if (!path || blocked.current) return;
+    if (!path || blocked.current || signedOut.current) return;
     const [folder, name] = split(path);
     const entry = (await project.list(folder)).find((e) => e.name === name);
     if (!entry) throw new NotFoundError();
@@ -341,7 +362,7 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
       await open(path);
     } catch (e) {
       // Not a save failure of the open document, so only show the message.
-      setError((e as Error).message);
+      report(e);
     }
   };
 
@@ -481,7 +502,7 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
       if (wasOpen) await show(path);
     } catch (e) {
       setNaming(null);
-      setError((e as Error).message);
+      report(e);
     } finally {
       busy.current = false;
     }
@@ -506,12 +527,12 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
       const next = mostRecent(await reloadScripts());
       if (wasOpen && next) await open(next);
     } catch (e) {
-      setError((e as Error).message);
+      report(e);
     }
   };
 
   const s = STATUS[status];
-  const unsavedPath = status === "conflict" || status === "error" ? doc?.path : undefined;
+  const unsavedPath = status === "conflict" || status === "error" || status === "signed-out" ? doc?.path : undefined;
   const sheet = doc ? isSheet(doc.path) : false;
   const navItem = (active: boolean) =>
     `flex cursor-pointer items-center gap-2 rounded-[7px] px-2 text-left text-[13px] ${active ? "bg-white font-medium text-zinc-900 shadow-[0_0_0_1px_#E4E4E2,0_1px_2px_rgba(16,16,20,0.04)]" : "text-zinc-700 hover:bg-white"}`;
@@ -523,6 +544,11 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
           <Button variant="ghost" size="sm" className="text-zinc-600" onClick={back}><ChevronLeft aria-hidden />Projects</Button>
           <span aria-hidden className="text-[#D4D4D1]">/</span>
           <span className={`${SCRIPT_FONT} truncate px-1.5 text-sm font-bold`}>{project.name}</span>
+          {drive && (
+            <span title="This project saves to Google Drive" className="mr-1 inline-flex h-[22px] flex-none items-center gap-[5px] rounded-full bg-[#F4F4F2] px-2 text-xs font-medium text-zinc-600">
+              <DriveLogo size={13} />Google Drive
+            </span>
+          )}
           {doc && (
             <>
               <span aria-hidden className="text-[#D4D4D1]">/</span>
@@ -571,17 +597,29 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
         </div>
       </header>
 
+      {status === "signed-out" && (
+        <div role="alert" className="flex flex-none flex-wrap items-center gap-x-4 gap-y-3 border-b border-amber-200 bg-amber-50 py-3 pl-5 pr-4">
+          <div className="flex min-w-[320px] flex-1 items-start gap-2.5">
+            <CloudOff aria-hidden className="mt-px size-[18px] flex-none text-amber-700" />
+            <div className="flex flex-col gap-0.5 text-[13px]">
+              <span className="font-semibold text-amber-950">Reconnect to Google Drive to keep saving.</span>
+              <span className="text-amber-800">Your changes are kept on this device until then.</span>
+            </div>
+          </div>
+          <Button size="sm" onClick={signIn}>Reconnect</Button>
+        </div>
+      )}
       {status === "conflict" && doc && (
         <div role="alert" className="flex flex-none flex-wrap items-center gap-x-4 gap-y-3 border-b border-amber-200 bg-amber-50 py-3 pl-5 pr-4">
           <div className="flex min-w-[320px] flex-1 items-start gap-2.5">
             <AlertTriangle aria-hidden className="mt-px size-[18px] flex-none text-amber-700" />
             <div className="flex flex-col gap-0.5 text-[13px]">
-              <span className="font-semibold text-amber-950">{doc.name} changed on disk</span>
+              <span className="font-semibold text-amber-950">{doc.name} changed {drive ? "in Google Drive" : "on disk"}</span>
               <span className="text-amber-800">Another device or app saved this {sheet ? "character sheet" : "script"} while you had unsaved edits. Autosave is paused until you choose.</span>
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" onClick={loadDisk}>Load disk version</Button>
+            <Button size="sm" variant="outline" onClick={loadDisk}>{drive ? "Load Google Drive version" : "Load disk version"}</Button>
             {/* A copy of a sheet would repeat its name, and names are unique (docs/0003-project-format.md decision 3). */}
             {!sheet && <Button size="sm" variant="outline" onClick={keepCopy}>Save mine as a copy</Button>}
             <Button size="sm" onClick={keepMine}>Keep mine</Button>
@@ -710,7 +748,7 @@ export function ProjectScreen({ project, onClose }: { project: Project; onClose:
         <DialogContent showCloseButton={false} className="sm:max-w-[440px]">
           <DialogHeader>
             <DialogTitle>Delete {deleting ? title(deleting) : ""}?</DialogTitle>
-            <DialogDescription>The file is removed from your project folder. This cannot be undone.</DialogDescription>
+            <DialogDescription>{drive ? "It moves to your Google Drive trash." : "The file is removed from your project folder. This cannot be undone."}</DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeleting(null)}>Cancel</Button>

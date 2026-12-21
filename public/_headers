@@ -1,7 +1,12 @@
-# Cloudflare response headers (docs/0002-storage-byos.md decision 5).
-# ponytail: no Content-Security-Policy yet. Next's static export uses inline
-# scripts, so a CSP needs script hashes; add it with Google Drive OAuth.
+# Cloudflare response headers for pages and static files (docs/0002-storage-byos.md decision 5).
+# Cloudflare does not apply this file to responses from the Worker script (worker/auth.ts sets its own).
+# scripts/csp-headers.mjs replaces the script-src placeholder with the hashes of Next's inline scripts after next build.
+# Keep exactly one Content-Security-Policy line: Cloudflare joins repeated headers with a comma, which makes two policies.
 /*
+  Content-Security-Policy: default-src 'self'; script-src 'self' SCRIPT_HASHES; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self' https://www.googleapis.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'
+  Strict-Transport-Security: max-age=31536000
+  Permissions-Policy: accelerometer=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), microphone=(), midi=(), payment=(), serial=(), usb=()
+  Cross-Origin-Opener-Policy: same-origin
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Referrer-Policy: no-referrer

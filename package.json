@@ -5,10 +5,10 @@
   "scripts": {
     "dev": "next dev",
     "dev:worker": "wrangler dev --infer-origin-from-routes=false",
-    "build": "next build",
+    "build": "next build && node scripts/csp-headers.mjs",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --test 'app/**/*.test.mjs' 'worker/**/*.test.mjs'"
+    "test": "node --test 'app/**/*.test.mjs' 'worker/**/*.test.mjs' 'scripts/**/*.test.mjs'"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",

@@ -75,7 +75,24 @@ Decision 0002 had no backend. This decision adds one, as small as it can be.
 - In this status Google expires a refresh token after 7 days, so a test user signs in again every week.
 - Publishing to everyone is a later step. It needs a privacy policy page, a terms page and a domain check in Google Search Console, all free. A domain change repeats Google's brand check (decision 0009-1 says the domain is temporary).
 
-### 7. Local development
+### 7. The screens
+
+Design: the `docs/design/home/` and `docs/design/project/` files whose names start with `drive-`, `home-`, `new-project`, `no-local-folders`, `recent-cards` and `sign-in-error`.
+
+- The Google Drive logo is Google's own file (`public/google-drive.png`, from the Drive API branding guide), shown resized and otherwise unchanged. The words "Google Drive" are written in full next to it.
+- Connection: the home screen asks the token endpoint once when it loads. A token means connected. A 401 means not connected. Any other failure (network, 502, 503, or a 404 under `next dev`, which has no Worker) also shows as not connected, with no error. The app never stores a token or the connection state in localStorage, sessionStorage, IndexedDB or a cookie.
+- "Connect Google Drive" and "Reconnect" are page navigations to `/api/auth/start`. After sign-in the writer lands on the home screen. Nothing the writer was doing is restored, except unsaved edits, which the draft keeps (decision 0002-3). A name typed in the New project dialog is lost.
+- A failed sign-in comes back to `/?drive=error`. The home screen shows "Google sign-in did not finish. Try again." and removes the query from the address with a history replace, so a reload does not show it again.
+- Browser with local folders: the recent list holds both kinds. Once Drive is connected, or when the list holds a Drive project, each card says where the project lives: "On this computer" or "Google Drive". Under the recent list, a Google Drive area offers "Connect Google Drive", or once connected lists the writer's Drive projects with a loading, an empty and an error state (with Retry) and a "Disconnect" button.
+- The first-visit screen (no recent projects, not connected) keeps its layout. A connected writer with no recent projects sees the projects screen, so their Drive projects show.
+- Browser without local folders (Firefox, Safari, phones): Google Drive is the main action. Connected, the screen lists the Drive projects, as cards on a wide screen and as rows on a phone, and "New project" makes a Drive project.
+- New project: "Save in" chooses "This computer" (the default where local folders work) or "Google Drive", in "My Drive". Not connected, the Google Drive choice offers "Connect Google Drive". Without local folders there is no choice: the project goes to Google Drive. "Will be created" shows no file extension and no `project.json`.
+- Drive project cards in the recent list: not connected, the card says "Click to connect Google Drive" and opens sign-in. A project that is not in the writer's Drive project list (trashed, deleted, or made by another Google account) shows "Not in Google Drive" with Remove. If the list could not be loaded, cards show as ready.
+- No "Connected as" line: the `drive.file` scope may not give the account email. No "Changed" date on Drive projects: Drive does not reliably change a folder's date when a file in it changes.
+- Project screen for a Drive project: a "Google Drive" marker after the project name. The conflict banner says "changed in Google Drive" and offers "Load Google Drive version". Delete says "It moves to your Google Drive trash."
+- When a read or a save ends in a sign-out, the project screen shows "Reconnect to Google Drive to keep saving." Autosave pauses, edits keep going to the draft, and the status is "Not saved".
+
+### 8. Local development
 
 - `next dev` has no Worker, so sign-in does not work there. The local folder and every screen that does not need Drive work as before.
 - Drive is run locally with `pnpm build` and then `pnpm dev:worker`, which runs `wrangler dev` and serves `out/` and the Worker script on one origin, `http://localhost:8787`. That origin's callback URL is registered in the Google client.

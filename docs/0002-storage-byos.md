@@ -14,13 +14,13 @@ The app runs in the browser. Writers keep their work in storage they own and con
 The writer picks a project folder with `showDirectoryPicker()`. The app reads and writes files in it directly.
 
 - Why: one code path covers every cloud. If the folder is inside Dropbox, iCloud Drive, Google Drive or OneDrive on the writer's computer, the provider's desktop client syncs it. No OAuth, no API keys, no per-provider code.
-- Google Drive through its API is the second storage. It reaches the browsers that decision 2 blocks. See decision 0010.
+- Google Drive through its API is the second storage. It reaches the browsers that have no local folders (decision 2). See decision 0010.
 
-### 2. Desktop Chromium only at launch
+### 2. Local folders in desktop Chromium only
 
-Chrome, Edge, Opera, Vivaldi and Arc on desktop are supported. Other browsers see a message that names the supported browsers.
+Local folders work in Chrome, Edge, Opera, Vivaldi and Arc on desktop. Other browsers use Google Drive (decision 0010-7), and their home screen says "Folders on your computer work in Chrome, Edge, Opera, Vivaldi and Arc on desktop."
 
-Blocked until Google Drive support ships:
+No local folders in:
 
 - Firefox: Mozilla will not implement `showDirectoryPicker`.
 - Safari on Mac, and every browser on iPhone and iPad (they all use WebKit).
@@ -29,7 +29,7 @@ Blocked until Google Drive support ships:
 
 Detection is a feature check (`"showDirectoryPicker" in window`), not a browser name check.
 
-- Why: a fallback based on the Origin Private File System (OPFS) plus zip import and export was considered and rejected. OPFS data lives inside the browser, can be evicted or cleared with site data, and is weaker than real BYOS. Google Drive is the planned route to other browsers. OPFS gives the same directory handle type, so it can still be added later without changing the save code.
+- Why: a fallback based on the Origin Private File System (OPFS) plus zip import and export was considered and rejected. OPFS data lives inside the browser, can be evicted or cleared with site data, and is weaker than real BYOS. Google Drive is the route to other browsers (decision 0010). OPFS gives the same directory handle type, so it can still be added later without changing the save code.
 
 ### 3. Autosave with a conflict check
 

@@ -53,5 +53,5 @@ One workflow, `.github/workflows/deploy.yml`.
 - It has its own cookie key. A fault in unreleased code cannot expose the key that protects the live site's sign-in cookies.
 - The live site refuses sign-in requests that come from the staging page: its `POST` endpoints accept only their own origin (decision 0010-4), even though both hosts count as one site for `SameSite` cookies.
 - It uses the same Google client as the live site, so it reads and writes the same Google Drive projects. A fault in unreleased code can therefore damage a real project of whoever signs in there. While Google sign-in is in "Testing" status only the listed test users can sign in (decision 0010-6).
-- It is public and not hidden from search engines.
+- It is public, but asks search engines not to index it: `public/_headers` has a rule for `https://dev.theinitialdraft.com/*` that adds `X-Robots-Tag: noindex`. Cloudflare matches such a rule on the request's host, so the live site does not get the header. The same file is deployed to both Workers.
 

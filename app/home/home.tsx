@@ -69,7 +69,7 @@ function Header() {
           <div className="flex size-7 items-center justify-center rounded-[7px] bg-zinc-900">
             <FileText aria-hidden className="size-4 text-white" />
           </div>
-          <span className="text-[15px] font-semibold tracking-tight">Write Script</span>
+          <span className="text-[15px] font-semibold tracking-tight">Initial Draft</span>
         </div>
         <div className="hidden items-center gap-2 text-[13px] text-zinc-600 sm:flex">
           <Lock aria-hidden className="size-[15px]" />
@@ -404,8 +404,8 @@ function Unsupported() {
         <div className="flex flex-col gap-4 px-7 pb-6 pt-7">
           <div className="flex size-10 items-center justify-center rounded-[10px] border border-amber-200 bg-yellow-50 text-yellow-800"><Monitor aria-hidden className="size-5" /></div>
           <div className="flex flex-col gap-2">
-            <h1 className="text-[22px] font-semibold tracking-tight">Open Write Script in a desktop browser</h1>
-            <p className="text-[15px] leading-relaxed text-zinc-600">Write Script saves your work straight into a folder on your computer. This browser can&apos;t open folders yet.</p>
+            <h1 className="text-[22px] font-semibold tracking-tight">Open Initial Draft in a desktop browser</h1>
+            <p className="text-[15px] leading-relaxed text-zinc-600">Initial Draft saves your work straight into a folder on your computer. This browser can&apos;t open folders yet.</p>
           </div>
         </div>
         <div className="px-7 pb-6">

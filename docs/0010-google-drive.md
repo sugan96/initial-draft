@@ -62,6 +62,10 @@ Decision 0002 had no backend. This decision adds one, as small as it can be.
 - The `state` and the PKCE verifier for one sign-in are kept in a second short-lived cookie, `SameSite=Lax`, because Google's redirect back is a cross-site navigation.
 - If the cookie is missing, cannot be decrypted, or Google refuses the refresh token, the app shows "Reconnect to Google Drive". Autosave pauses, and the edits stay in the draft (decision 0002-3) until the writer signs in again.
 - The Content-Security-Policy that decision 0002-5 put off is added with this work. A script injected into the page could ask `/api/auth/token` for an access token; the policy is the guard, and the `drive.file` scope limits the damage to the app's own files.
+  - Pages allow only scripts from the app's own origin and the inline scripts whose SHA-256 hashes the build lists. Injected inline scripts, event handler attributes and scripts from other origins are blocked.
+  - `connect-src` allows only the app's own origin and `https://www.googleapis.com`. A script that got past the policy still could not send a token to another server with `fetch`.
+  - The `/api/auth/*` answers carry `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`, set in `worker/auth.ts`, because `_headers` does not apply to answers from the Worker script.
+  - The full policy, what forces each relaxation and how the hashes are made: decision 0002-5.
 
 ### 5. Cost stays at zero
 

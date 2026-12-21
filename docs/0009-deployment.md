@@ -18,7 +18,7 @@ The app is a static export (decision 0002-5). It needs a public URL, and a deplo
 
 - Why Workers and not Pages: see decision 0002-5.
 - A URL that matches no file gets `404.html` with status 404 (`not_found_handling: "404-page"`).
-- `public/_headers` is copied to `out/` by the build, and Cloudflare applies it.
+- `public/_headers` is copied to `out/` by the build, and Cloudflare applies it to static assets, not to answers from the Worker script. `pnpm build` runs `next build` and then `scripts/csp-headers.mjs`, which writes the inline script hashes into `out/_headers` (decision 0002-5). Deploy only an `out/` made by `pnpm build`: after `next build` alone, `out/_headers` still has the `SCRIPT_HASHES` placeholder, and the pages' inline scripts are blocked.
 - `wrangler` is a dev dependency, so the lockfile pins the version that deploys.
 - The app is served at `initial-draft.sugan.xyz`, a custom domain set in `wrangler.jsonc`. Cloudflare creates the DNS record and the certificate on deploy. The `sugan.xyz` zone is in the same Cloudflare account.
 - The `workers.dev` URL and preview URLs are off, so the app has one origin. Storage is per origin (decision 0002-4 note), and a second URL would have its own recent list and drafts.

@@ -12,7 +12,7 @@ import { Label } from "@/components/ui/label";
 import { DriveLogo } from "@/components/drive-logo";
 import { Bar, BusyButton, Hidden, SignInButton, useShown } from "@/components/loading";
 import { createProject, nameError, openProject } from "./project";
-import { DriveFolder, type DriveProjectInfo, listProjects, myDrive, newProject } from "../storage/drive";
+import { accountEmail, DriveFolder, type DriveProjectInfo, listProjects, myDrive, newProject } from "../storage/drive";
 import { google, isConnected, SignedOutError, signIn } from "../storage/google";
 import { fromRecent, type LocalFolder, localSupported, pickFolder } from "../storage/local";
 import { listRecent, removeRecent, type Recent } from "../storage/recent";
@@ -94,6 +94,7 @@ function Projects({ local }: { local: boolean }) {
   const [connected, setConnected] = useState<boolean | null>(null); // null until the token endpoint answers
   const [drive, setDrive] = useState<DriveProjectInfo[] | null>(null); // null while loading
   const [driveError, setDriveError] = useState<string | null>(null);
+  const [email, setEmail] = useState<string | null>(null); // for "Connected as"; null when Drive did not give it
   const [signInFailed, setSignInFailed] = useState(signInFailedNow);
 
   const load = async () => setRows(await loadRows());
@@ -120,7 +121,9 @@ function Projects({ local }: { local: boolean }) {
     loadRows().then(setRows, (e) => setError(`Could not read recent projects: ${(e as Error).message}`));
     isConnected().then((c) => {
       setConnected(c);
-      if (c) void loadDrive();
+      if (!c) return;
+      void loadDrive();
+      void accountEmail(myDrive).then(setEmail);
     });
   }, [loadDrive]);
 
@@ -200,6 +203,7 @@ function Projects({ local }: { local: boolean }) {
       await google.signOut();
       setConnected(false);
       setDrive(null);
+      setEmail(null);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -266,7 +270,7 @@ function Projects({ local }: { local: boolean }) {
       <>
         <Header />
         {connected ? (
-          <DriveOnly {...driveList} banners={banners} onNew={() => setCreating(true)} onDisconnect={disconnect} />
+          <DriveOnly {...driveList} email={email} banners={banners} onNew={() => setCreating(true)} onDisconnect={disconnect} />
         ) : (
           <NoFolders banners={banners} />
         )}
@@ -312,6 +316,7 @@ function Projects({ local }: { local: boolean }) {
               <div className="flex min-h-8 items-end justify-between gap-4">
                 <div className="flex flex-col gap-1">
                   <h2 id="gd-title" className="flex items-center gap-2 text-lg font-semibold tracking-tight"><DriveLogo size={18} />Google Drive</h2>
+                  {connected && email && <p className="text-sm text-zinc-600">Connected as {email}</p>}
                 </div>
                 {connected && <BusyButton variant="ghost" size="sm" className="text-[13px] text-zinc-600" busyText="Disconnecting…" onClick={disconnect}>Disconnect</BusyButton>}
               </div>
@@ -507,7 +512,7 @@ function DriveList({ projects, error, onOpen, onRetry, rows = false }: DriveList
 }
 
 // Browser without local folders, connected: Google Drive projects only (docs/design/home/drive-only.html).
-function DriveOnly({ banners, onNew, onDisconnect, ...list }: DriveListProps & { banners: ReactNode; onNew: () => void; onDisconnect: () => void }) {
+function DriveOnly({ banners, email, onNew, onDisconnect, ...list }: DriveListProps & { banners: ReactNode; email: string | null; onNew: () => void; onDisconnect: () => void }) {
   return (
     <main className="mx-auto flex w-full max-w-[1120px] flex-col gap-5 px-4 pb-10 pt-7 sm:gap-8 sm:px-8 sm:pb-16 sm:pt-14">
       <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
@@ -534,7 +539,10 @@ function DriveOnly({ banners, onNew, onDisconnect, ...list }: DriveListProps & {
       <DriveList {...list} />
       <div className="flex flex-col items-start gap-1.5 border-t border-[#EBEBE9] pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:pt-2">
         <p className="text-[13px] leading-normal text-zinc-600">{LOCAL_BROWSERS}</p>
-        <BusyButton variant="ghost" className="-ml-4 h-11 flex-none text-[13px] text-zinc-600 sm:ml-0 sm:h-8" busyText="Disconnecting…" onClick={onDisconnect}>Disconnect</BusyButton>
+        <div className="flex flex-none flex-col items-start sm:flex-row sm:items-center sm:gap-1">
+          {email && <p className="text-[13px] text-zinc-600">Connected as {email}</p>}
+          <BusyButton variant="ghost" className="-ml-4 h-11 flex-none text-[13px] text-zinc-600 sm:ml-0 sm:h-8" busyText="Disconnecting…" onClick={onDisconnect}>Disconnect</BusyButton>
+        </div>
       </div>
     </main>
   );

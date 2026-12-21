@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { DriveFolder, driveFromRecent, listProjects, newProject, quote } from "./drive.ts";
+import { accountEmail, DriveFolder, driveFromRecent, listProjects, newProject, quote } from "./drive.ts";
 import { HttpError, SignedOutError } from "./google.ts";
 import { AlreadyExistsError, ConflictError, NotFoundError } from "./storage.ts";
 import { createProject } from "../home/project.ts";
@@ -68,6 +68,14 @@ function fakeDrive({ idPrefix = "id" } = {}) {
     const u = new URL(url);
     const method = init.method ?? "GET";
     const p = u.searchParams;
+    if (u.pathname === "/drive/v3/about") {
+      s.calls.push("about");
+      if (init.headers?.Authorization !== `Bearer ${s.token}`) return error(401, "authError");
+      const fail = s.failures.shift();
+      if (fail) return error(...fail);
+      assert.equal(u.searchParams.get("fields"), "user(emailAddress)");
+      return reply(200, { user: { emailAddress: "writer@example.com" } });
+    }
     const upload = u.pathname.startsWith("/upload/");
     const id = decodeURIComponent(u.pathname.split("/files/")[1] ?? "");
     const label =
@@ -447,4 +455,12 @@ test("a new project is made with no listing of the folders it just made", async 
   clock.step = 0;
   await createProject("Heist", (name) => newProject(d, name));
   assert.deepEqual(fake.calls, ["list", "create", "create", "create", "upload", "upload"]);
+});
+
+test("accountEmail gives the account email, or null when the request fails", async () => {
+  const { fake, d } = setup();
+  assert.equal(await accountEmail(d), "writer@example.com");
+  fake.failures.push([403, "insufficientPermissions"]);
+  assert.equal(await accountEmail(d), null);
+  assert.equal(await accountEmail({ ...d, token: async () => Promise.reject(new Error("offline")) }), null);
 });

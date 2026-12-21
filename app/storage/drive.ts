@@ -342,5 +342,18 @@ export async function newProject(d: Drive, name: string): Promise<DriveFolder> {
   return DriveFolder.make(d, name);
 }
 
+/**
+ * The Google account's email, for "Connected as" (decision 7). The drive.file scope allows this request.
+ * Null when it fails, so the screen shows without the line.
+ */
+export async function accountEmail(d: Drive): Promise<string | null> {
+  try {
+    const r = await json<{ user?: { emailAddress?: string } }>(d, "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)");
+    return r.user?.emailAddress ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** A Drive project from the recent list. */
 export const driveFromRecent = (d: Drive, r: Recent) => new DriveFolder(d, r.ref as string, r.name);

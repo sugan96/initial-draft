@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { AppMark } from "@/components/app-mark";
 import { DriveLogo } from "@/components/drive-logo";
 import { GitHubMark } from "@/components/github-mark";
 import { Bar, BusyButton, Hidden, SignInButton, useShown } from "@/components/loading";
@@ -67,7 +68,7 @@ function Header() {
       <div className="mx-auto flex h-14 max-w-[1120px] items-center justify-between gap-4 px-4 sm:h-15 sm:px-8">
         <div className="flex items-center gap-2.5">
           <div className="flex size-7 items-center justify-center rounded-[7px] bg-zinc-900">
-            <FileText aria-hidden className="size-4 text-white" />
+            <AppMark />
           </div>
           <span className="text-[15px] font-semibold tracking-tight">Initial Draft</span>
         </div>

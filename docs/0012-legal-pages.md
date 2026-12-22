@@ -17,7 +17,8 @@ The owner asked: "write the privacy policy page and a terms". Two reasons:
 - `/privacy` (privacy policy) and `/terms` (terms of use), static pages of the App Router in a route group, `app/(legal)/`. Each sets its own title and description with the `metadata` export.
 - One layout for both, `app/(legal)/layout.tsx`: the home header (app mark and name, which link to `/`), one text column, and the site footer.
 - The home screen has a quiet footer line with both links in every layout: local folders, Google Drive only, first visit and phone width. Each place that offers "Connect Google Drive" has a short line that links to the privacy policy. The project screen does not change.
-- The links are plain `<a href>` links, so they work without JavaScript and crawlers can follow them. Before this decision the home page rendered nothing on the server (`useSupported()` is `null` in the static build), so `index.html` had no visible content. The home page now renders the header and the footer on the server, so the static `index.html` holds the links.
+- The links have real `href` values in the HTML, so they work without JavaScript and crawlers can follow them. Before this decision the home page rendered nothing on the server (`useSupported()` is `null` in the static build), so `index.html` had no visible content. The home page now renders the header and the footer on the server, so the static `index.html` holds the links.
+- The Content-Security-Policy line grew from 798 to about 1,660 characters, because each page adds its own inline script hashes. Cloudflare's limit is 2,000 (decision 0002-5), so about one more page fits, maybe none. Before another page is added, the hashes need another approach, for example a policy per path.
 - Design: `docs/design/legal/privacy.html`, `docs/design/legal/terms.html`, `docs/design/home/legal-footer.html`.
 
 ### 2. The facts come from the code
@@ -32,6 +33,7 @@ Every factual sentence in the privacy policy is checked against the code that ma
 - `app/legal/operator.ts` exports `OPERATOR_NAME`, `CONTACT_EMAIL`, `OPERATOR_COUNTRY` and `EFFECTIVE_DATE`. Both pages use them.
 - The first three are placeholders (`"OPERATOR_NAME"`, `"CONTACT_EMAIL"`, `"OPERATOR_COUNTRY"`) until the owner fills them in. Do not publish Google sign-in to everyone while they are placeholders.
 - `EFFECTIVE_DATE` changes with every change to the text of either page.
+- The privacy policy promises that a change to how the app uses Google data is announced in the app and agreed to first. Google's user data policy requires it (https://developers.google.com/terms/api-services-user-data-policy). Such a change needs a notice in the app.
 
 ### 4. Not legal advice
 

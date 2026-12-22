@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { DriveLogo } from "@/components/drive-logo";
 import { Bar, BusyButton, Hidden, SignInButton, useShown } from "@/components/loading";
-import { SiteHeader } from "@/components/site-frame";
+import { SiteFooter, SiteHeader } from "@/components/site-frame";
 import { createProject, forgetProject, nameError, openProject } from "./project";
 import { accountEmail, DriveFolder, type DriveProjectInfo, ForeignFilesError, listProjects, myDrive, newProject } from "../storage/drive";
 import { google, isConnected, SignedOutError, signIn } from "../storage/google";
@@ -53,10 +53,10 @@ async function loadRows(): Promise<Row[]> {
 
 export function Home() {
   const supported = useSupported();
-  if (supported === null) return null;
   return (
     <div className="flex min-h-screen flex-col bg-[#FAFAF9] text-zinc-900">
-      <Projects local={supported} />
+      {/* The static page holds the header and the legal links, so they are there without JavaScript (docs/0012-legal-pages.md decision 1). */}
+      {supported === null ? <><SiteHeader /><SiteFooter /></> : <Projects local={supported} />}
     </div>
   );
 }
@@ -218,6 +218,7 @@ function Projects({ local }: { local: boolean }) {
       <>
         <SiteHeader />
         <HomeSkeleton />
+        <SiteFooter />
       </>
     );
   }
@@ -273,6 +274,7 @@ function Projects({ local }: { local: boolean }) {
         ) : (
           <NoFolders banners={banners} />
         )}
+        <SiteFooter />
         {dialog}
       </>
     );
@@ -327,7 +329,7 @@ function Projects({ local }: { local: boolean }) {
               <div className="flex size-10 flex-none items-center justify-center rounded-[10px] border border-[#E4E4E2] bg-[#F4F4F2]"><DriveLogo size={20} /></div>
               <div className="flex flex-1 flex-col gap-1">
                 <h2 id="gd-title" className="text-[15px] font-semibold">Google Drive</h2>
-                <p className="text-sm text-zinc-600">Keep projects in your Google Drive and open them on any device.</p>
+                <p className="text-sm text-zinc-600">Keep projects in your Google Drive and open them on any device. <DrivePrivacy /></p>
               </div>
               <SignInButton variant="outline" className="h-10">Connect Google Drive</SignInButton>
             </section>
@@ -339,9 +341,15 @@ function Projects({ local }: { local: boolean }) {
           </p>
         </main>
       )}
+      <SiteFooter />
       {dialog}
     </>
   );
+}
+
+// In each area that offers "Connect Google Drive" (docs/0012-legal-pages.md decision 1).
+function DrivePrivacy() {
+  return <>See the <a href="/privacy#google-drive" className="underline underline-offset-2 hover:text-zinc-900">privacy policy</a> for how the app uses Google Drive.</>;
 }
 
 function ErrorBanner({ message, onClose, children }: { message: string; onClose: () => void; children?: ReactNode }) {
@@ -571,7 +579,7 @@ function NoFolders({ banners }: { banners: ReactNode }) {
           </div>
           <div className="flex flex-col gap-2.5">
             <SignInButton className="h-11 text-[15px]">Connect Google Drive</SignInButton>
-            <p className="text-[13px] leading-normal text-zinc-600">Initial Draft can open only the files it creates in your Google Drive.</p>
+            <p className="text-[13px] leading-normal text-zinc-600">Initial Draft can open only the files it creates in your Google Drive. <DrivePrivacy /></p>
           </div>
         </div>
         <p className="border-t border-[#EDEDEB] bg-[#FAFAF9] px-5 py-3.5 text-[13px] leading-normal text-zinc-600 sm:px-7 sm:py-4">{LOCAL_BROWSERS}</p>
@@ -607,6 +615,7 @@ function Empty({ onNew, onOpen }: { onNew: () => void; onOpen: () => void }) {
         <Button variant="outline" className="h-11 px-4 text-[15px]" onClick={onOpen}><Folder aria-hidden />Open existing folder</Button>
         <SignInButton variant="outline" className="h-11 px-4 text-[15px]"><DriveLogo size={16} />Connect Google Drive</SignInButton>
       </div>
+      <p className="text-[13px] leading-normal text-zinc-600"><DrivePrivacy /></p>
       <ul className="mt-2 grid w-full grid-cols-1 gap-4 border-t border-[#EBEBE9] pt-5 text-left sm:grid-cols-3">
         {points.map(({ icon: Icon, title, text }) => (
           <li key={title} className="flex flex-col gap-1.5">
@@ -707,7 +716,7 @@ function NewProjectDialog({ open, onOpenChange, onCreated, local, connected }: {
             )}
             {toDrive && !connected ? (
               <div className="flex items-center gap-3.5 rounded-[10px] border border-[#E4E4E2] bg-[#FAFAF9] p-3.5">
-                <p className="flex-1 text-[13px] leading-normal text-zinc-700">Connect Google Drive to create the project there. Google asks you to sign in, then brings you back here.</p>
+                <p className="flex-1 text-[13px] leading-normal text-zinc-700">Connect Google Drive to create the project there. Google asks you to sign in, then brings you back here. <DrivePrivacy /></p>
                 <SignInButton type="button" className="h-9 flex-none text-[13px]">Connect Google Drive</SignInButton>
               </div>
             ) : (

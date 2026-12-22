@@ -55,9 +55,18 @@ export function Home() {
   const supported = useSupported();
   return (
     <div className="flex min-h-screen flex-col bg-[#FAFAF9] text-zinc-900">
-      {/* The static page holds the header and the legal links, so they are there without JavaScript (docs/0012-legal-pages.md decision 1). */}
-      {supported === null ? <><SiteHeader /><SiteFooter /></> : <Projects local={supported} />}
+      {/* The static page holds the header and the footer, so they are there without JavaScript (docs/0012-legal-pages.md decision 1). */}
+      {supported === null ? <><SiteHeader /><HomeFooter /></> : <Projects local={supported} />}
     </div>
+  );
+}
+
+// In every home layout and in the static page: Google asks the homepage to say this without a sign-in (docs/0012-legal-pages.md decision 1).
+function HomeFooter() {
+  return (
+    <SiteFooter>
+      <p>Initial Draft is a screenplay editor for movie scripts. Connecting Google Drive lets it keep your projects in your own Google Drive, where it can open only the files it creates.</p>
+    </SiteFooter>
   );
 }
 
@@ -218,7 +227,7 @@ function Projects({ local }: { local: boolean }) {
       <>
         <SiteHeader />
         <HomeSkeleton />
-        <SiteFooter />
+        <HomeFooter />
       </>
     );
   }
@@ -274,7 +283,7 @@ function Projects({ local }: { local: boolean }) {
         ) : (
           <NoFolders banners={banners} />
         )}
-        <SiteFooter />
+        <HomeFooter />
         {dialog}
       </>
     );
@@ -341,7 +350,7 @@ function Projects({ local }: { local: boolean }) {
           </p>
         </main>
       )}
-      <SiteFooter />
+      <HomeFooter />
       {dialog}
     </>
   );
@@ -579,7 +588,7 @@ function NoFolders({ banners }: { banners: ReactNode }) {
           </div>
           <div className="flex flex-col gap-2.5">
             <SignInButton className="h-11 text-[15px]">Connect Google Drive</SignInButton>
-            <p className="text-[13px] leading-normal text-zinc-600">Initial Draft can open only the files it creates in your Google Drive. <DrivePrivacy /></p>
+            <p className="text-[13px] leading-normal text-zinc-600"><DrivePrivacy /></p>
           </div>
         </div>
         <p className="border-t border-[#EDEDEB] bg-[#FAFAF9] px-5 py-3.5 text-[13px] leading-normal text-zinc-600 sm:px-7 sm:py-4">{LOCAL_BROWSERS}</p>

@@ -1,4 +1,5 @@
 // The header and footer of the home screen and the legal pages (docs/0005-ui-components.md, docs/0012-legal-pages.md).
+import type { ReactNode } from "react";
 import Link from "next/link";
 import { Lock } from "lucide-react";
 import { AppMark } from "@/components/app-mark";
@@ -35,15 +36,18 @@ export function SiteHeader() {
   );
 }
 
-// A quiet line with the legal links, at the bottom of the home screen and the legal pages.
-export function SiteFooter() {
+// The legal links, at the bottom of the home screen and the legal pages. `children`: text above the links.
+export function SiteFooter({ children }: { children?: ReactNode }) {
   const link = "rounded-sm underline-offset-2 hover:text-zinc-900 hover:underline focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50";
   return (
     <footer className="mt-auto">
-      <nav aria-label="Legal" className="mx-auto flex max-w-[1120px] gap-5 px-4 py-6 text-[13px] text-zinc-600 sm:px-8">
-        <a href="/privacy" className={link}>Privacy policy</a>
-        <a href="/terms" className={link}>Terms of use</a>
-      </nav>
+      <div className="mx-auto flex max-w-[1120px] flex-col gap-3 px-4 py-6 text-[13px] leading-normal text-zinc-600 sm:px-8">
+        {children}
+        <nav aria-label="Legal" className="flex gap-5">
+          <a href="/privacy" className={link}>Privacy policy</a>
+          <a href="/terms" className={link}>Terms of use</a>
+        </nav>
+      </div>
     </footer>
   );
 }

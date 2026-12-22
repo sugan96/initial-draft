@@ -600,7 +600,7 @@ function NoFolders({ banners }: { banners: ReactNode }) {
 function Empty({ onNew, onOpen }: { onNew: () => void; onOpen: () => void }) {
   const points = [
     { icon: FileText, title: "Plain Fountain files", text: "Open them in any screenwriting app." },
-    { icon: Cloud, title: "Sync with your cloud", text: "Use an iCloud or Google Drive folder." },
+    { icon: Cloud, title: "Sync with Google Drive", text: "Open your projects on any device." },
     { icon: Lock, title: "No account needed", text: "Nothing is stored on our servers." },
   ];
   return (

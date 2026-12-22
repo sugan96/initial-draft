@@ -14,13 +14,14 @@ p{margin:12px 0 0}
 ul{margin:12px 0 0;padding-left:20px;display:flex;flex-direction:column;gap:8px}
 main a{color:#18181B;font-weight:500;text-underline-offset:2px}
 code{background:#F4F4F2;border-radius:4px;padding:2px 4px;font-size:14px;overflow-wrap:anywhere}
-footer nav{max-width:1120px;box-sizing:border-box;margin:0 auto;padding:24px 32px;display:flex;gap:20px;font-size:13px}
+footer{max-width:1120px;box-sizing:border-box;margin:0 auto;padding:24px 32px;display:flex;flex-direction:column;gap:12px;font-size:13px;line-height:1.5;color:#52525B}
+footer p{margin:0}footer nav{display:flex;gap:20px}
 footer a{color:#52525B;text-decoration:none}footer a:hover{color:#18181B;text-decoration:underline}
-@media(max-width:639px){main{padding:40px 20px 48px}footer nav{padding:24px 16px}header>div{padding:0 16px!important}}
+@media(max-width:639px){main{padding:40px 20px 48px}footer{padding:24px 16px}header>div{padding:0 16px!important}}
 </style>
 </head>
 <body>
-<!-- The footer line is the same in every home layout: at the bottom of the window, or after the content when that is longer. -->
+<!-- The footer is the same in every home layout and in the static page: at the bottom of the window, or after the content when that is longer. It says what the app is and why it asks for Google Drive. The legal pages have the links only. -->
 <header style="background: #FFFFFF; border-bottom: 1px solid #EBEBE9">
 <div style="max-width: 1120px; margin: 0 auto; padding: 0 32px; height: 60px; display: flex; align-items: center; justify-content: space-between; gap: 16px">
 <div style="display: flex; align-items: center; gap: 10px">
@@ -40,10 +41,10 @@ Files stay in your own storage
 <!-- First visit: under the three buttons -->
 <section style="text-align:center"><button type="button" style="height:40px;padding:0 16px;border:1px solid #E4E4E2;border-radius:8px;background:#FFF;font:500 14px Inter,sans-serif;white-space:nowrap">Connect Google Drive</button><p style="font-size:13px;margin-top:28px">See the <a style="color:inherit" href="../legal/privacy.html#google-drive">privacy policy</a> for how the app uses Google Drive.</p></section>
 <!-- No local folders: under the button in the card -->
-<section style="width:456px;max-width:100%;margin:0 auto"><button type="button" style="height:40px;padding:0 16px;border:1px solid #E4E4E2;border-radius:8px;background:#FFF;font:500 14px Inter,sans-serif;white-space:nowrap">Connect Google Drive</button><p style="font-size:13px;margin-top:10px">Initial Draft can open only the files it creates in your Google Drive. See the <a style="color:inherit" href="../legal/privacy.html#google-drive">privacy policy</a> for how the app uses Google Drive.</p></section>
+<section style="width:456px;max-width:100%;margin:0 auto"><button type="button" style="height:40px;padding:0 16px;border:1px solid #E4E4E2;border-radius:8px;background:#FFF;font:500 14px Inter,sans-serif;white-space:nowrap">Connect Google Drive</button><p style="font-size:13px;margin-top:10px">See the <a style="color:inherit" href="../legal/privacy.html#google-drive">privacy policy</a> for how the app uses Google Drive.</p></section>
 <!-- New project dialog, Google Drive chosen, not connected -->
 <section style="display:flex;align-items:center;gap:14px;width:452px;max-width:100%;box-sizing:border-box;margin:0 auto;border:1px solid #E4E4E2;border-radius:10px;background:#FAFAF9;padding:14px;font-size:13px"><p style="flex:1;margin:0">Connect Google Drive to create the project there. Google asks you to sign in, then brings you back here. See the <a style="color:inherit" href="../legal/privacy.html#google-drive">privacy policy</a> for how the app uses Google Drive.</p><button type="button" style="height:40px;padding:0 16px;border:1px solid #E4E4E2;border-radius:8px;background:#FFF;font:500 14px Inter,sans-serif;white-space:nowrap">Connect Google Drive</button></section>
 </div>
-<footer><nav aria-label="Legal"><a href="../legal/privacy.html">Privacy policy</a><a href="../legal/terms.html">Terms of use</a></nav></footer>
+<footer><p>Initial Draft is a screenplay editor for movie scripts. Connecting Google Drive lets it keep your projects in your own Google Drive, where it can open only the files it creates.</p><nav aria-label="Legal"><a href="../legal/privacy.html">Privacy policy</a><a href="../legal/terms.html">Terms of use</a></nav></footer>
 </body>
 </html>

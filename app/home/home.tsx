@@ -9,10 +9,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { AppMark } from "@/components/app-mark";
 import { DriveLogo } from "@/components/drive-logo";
-import { GitHubMark } from "@/components/github-mark";
 import { Bar, BusyButton, Hidden, SignInButton, useShown } from "@/components/loading";
+import { SiteHeader } from "@/components/site-frame";
 import { createProject, forgetProject, nameError, openProject } from "./project";
 import { accountEmail, DriveFolder, type DriveProjectInfo, ForeignFilesError, listProjects, myDrive, newProject } from "../storage/drive";
 import { google, isConnected, SignedOutError, signIn } from "../storage/google";
@@ -59,37 +58,6 @@ export function Home() {
     <div className="flex min-h-screen flex-col bg-[#FAFAF9] text-zinc-900">
       <Projects local={supported} />
     </div>
-  );
-}
-
-function Header() {
-  return (
-    <header className="border-b border-[#EBEBE9] bg-white">
-      <div className="mx-auto flex h-14 max-w-[1120px] items-center justify-between gap-4 px-4 sm:h-15 sm:px-8">
-        <div className="flex items-center gap-2.5">
-          <div className="flex size-7 items-center justify-center rounded-[7px] bg-zinc-900">
-            <AppMark />
-          </div>
-          <span className="text-[15px] font-semibold tracking-tight">Initial Draft</span>
-        </div>
-        <div className="flex items-center gap-3">
-          <div className="hidden items-center gap-2 text-[13px] text-zinc-600 sm:flex">
-            <Lock aria-hidden className="size-[15px]" />
-            Files stay in your own storage
-          </div>
-          <a
-            href="https://github.com/sugan96/initial-draft"
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="Source code on GitHub"
-            title="Source code on GitHub"
-            className="flex size-9 items-center justify-center rounded-md text-zinc-600 hover:bg-accent hover:text-zinc-900 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-          >
-            <GitHubMark size={18} />
-          </a>
-        </div>
-      </div>
-    </header>
   );
 }
 
@@ -248,7 +216,7 @@ function Projects({ local }: { local: boolean }) {
   if (rows === null || (connected === null && (!local || rows.length === 0))) {
     return (
       <>
-        <Header />
+        <SiteHeader />
         <HomeSkeleton />
       </>
     );
@@ -299,7 +267,7 @@ function Projects({ local }: { local: boolean }) {
   if (!local) {
     return (
       <>
-        <Header />
+        <SiteHeader />
         {connected ? (
           <DriveOnly {...driveList} email={email} banners={banners} onNew={() => setCreating(true)} onDisconnect={disconnect} />
         ) : (
@@ -315,7 +283,7 @@ function Projects({ local }: { local: boolean }) {
 
   return (
     <>
-      <Header />
+      <SiteHeader />
       {rows.length === 0 && !connected ? (
         <>
           <Empty onNew={() => setCreating(true)} onOpen={openFolder} />

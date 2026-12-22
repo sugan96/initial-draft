@@ -31,7 +31,8 @@ Every factual sentence in the privacy policy is checked against the code that ma
 ### 3. Operator details are constants
 
 - `app/legal/operator.ts` exports `OPERATOR_NAME`, `CONTACT_EMAIL`, `OPERATOR_COUNTRY` and `EFFECTIVE_DATE`. Both pages use them.
-- The first three are placeholders (`"OPERATOR_NAME"`, `"CONTACT_EMAIL"`, `"OPERATOR_COUNTRY"`) until the owner fills them in. Do not publish Google sign-in to everyone while they are placeholders.
+- The owner gave the values on 2026-12-22: Sugan, `suganviki@gmail.com`, Singapore. The owner chose to publish this address. The pages show it as a `mailto:` link.
+- A unit test fails if a constant is empty or is a placeholder in capitals, so a placeholder cannot ship.
 - `EFFECTIVE_DATE` changes with every change to the text of either page.
 - The privacy policy promises that a change to how the app uses Google data is announced in the app and agreed to first. Google's user data policy requires it (https://developers.google.com/terms/api-services-user-data-policy). Such a change needs a notice in the app.
 

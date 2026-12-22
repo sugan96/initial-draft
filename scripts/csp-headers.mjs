@@ -1,7 +1,7 @@
 // Runs after `next build` (docs/0002-storage-byos.md decision 5).
 // Next's static export has inline scripts, so script-src lists their SHA-256 hashes.
-// Reads every HTML file in out/, puts the hashes in place of SCRIPT_HASHES in
-// out/_headers (copied there from public/_headers), then checks the result.
+// Reads every HTML file in out/ and writes one policy per page into out/_headers
+// (copied there from public/_headers), then checks the result.
 // Fails the build when a page has something the policy cannot allow.
 
 import { createHash } from "node:crypto";
@@ -10,8 +10,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const PLACEHOLDER = "SCRIPT_HASHES";
-// Cloudflare: "Each line in the `_headers` file has a 2,000 character limit."
+// Cloudflare: "You may define up to 100 header rules. Each line in the `_headers` file has a 2,000 character limit."
+const MAX_RULES = 100;
 const MAX_LINE = 2000;
+// These pages use the policy of the `/*` rule. The 404 page is the answer for any unknown path. The home page cannot
+// have its own rule: Cloudflare runs rules in byte order, so `/` runs before `/*` and cannot remove its policy.
+const SHARED = ["/", "/404"];
+const CSP = "content-security-policy";
 
 const SCRIPT = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
 
@@ -40,40 +45,87 @@ export function inlineScriptHashes(html, file = "page") {
   return hashes;
 }
 
-// Fills the placeholder. Throws if the template is not as expected or a line is too long.
-export function fillHeaders(template, hashes) {
+// The path Cloudflare serves an HTML file at (html_handling "auto-trailing-slash"): privacy.html at /privacy.
+export function pagePath(file) {
+  return `/${file.replaceAll("\\", "/").replace(/\.html$/, "").replace(/(^|\/)index$/, "$1")}`;
+}
+
+// Fills the policy of the `/*` rule and adds a rule for every other page. `pages`: [{ path, hashes }].
+export function buildHeaders(template, pages) {
   if (template.split(PLACEHOLDER).length !== 2) throw new Error(`_headers must contain ${PLACEHOLDER} exactly once`);
-  const out = template.replace(PLACEHOLDER, [...new Set(hashes)].sort().join(" "));
-  for (const line of out.split("\n")) {
+  const line = template.split("\n").find((l) => l.includes(PLACEHOLDER));
+  const policy = (hashes) => line.replace(PLACEHOLDER, [...new Set(hashes)].sort().join(" "));
+  const shared = pages.filter((p) => SHARED.includes(p.path)).flatMap((p) => p.hashes);
+  const rules = pages.filter((p) => !SHARED.includes(p.path)).map((p) => `${p.path}\n  ! Content-Security-Policy\n${policy(p.hashes)}\n`);
+  return [template.replace(line, policy(shared)).trimEnd() + "\n", ...rules].join("\n");
+}
+
+function parseRules(headers) {
+  const rules = [];
+  for (const line of headers.split("\n").map((l) => l.trim())) {
+    if (!line || line.startsWith("#")) continue;
+    if (/^(\/|https:\/\/)/.test(line)) rules.push({ pattern: line, unset: [], set: [] });
+    else if (line.startsWith("! ")) rules.at(-1).unset.push(line.slice(2).trim().toLowerCase());
+    else rules.at(-1).set.push([line.slice(0, line.indexOf(":")).trim().toLowerCase(), line.slice(line.indexOf(":") + 1).trim()]);
+  }
+  return rules;
+}
+
+function matches(pattern, host, path) {
+  const source = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*").replace(/:[A-Za-z]\w*/g, "[^/]+");
+  return new RegExp(`^${source}$`).test(pattern.startsWith("/") ? path : `https://${host}${path}`);
+}
+
+// The policies a browser gets for a path, worked out as Cloudflare does: rules in byte order, "!" before the
+// values of the same rule, values of several rules joined with a comma (which makes several policies).
+function policiesFor(rules, host, path) {
+  let policies = [];
+  for (const rule of rules.toSorted((a, b) => Buffer.compare(Buffer.from(a.pattern), Buffer.from(b.pattern)))) {
+    if (!matches(rule.pattern, host, path)) continue;
+    if (rule.unset.includes(CSP)) policies = [];
+    policies.push(...rule.set.filter(([name]) => name === CSP).flatMap(([, value]) => value.split(",")));
+  }
+  return policies;
+}
+
+// Independent check of the finished file. Throws unless every page and an unknown path get exactly one policy
+// that lists all their hashes, and the file is inside Cloudflare's limits.
+export function checkHeaders(headers, pages) {
+  for (const line of headers.split("\n")) {
     if (line.length > MAX_LINE) throw new Error(`_headers line is ${line.length} characters, Cloudflare allows ${MAX_LINE}`);
   }
-  return out;
-}
+  const rules = parseRules(headers);
+  if (rules.length > MAX_RULES) throw new Error(`_headers has ${rules.length} rules, Cloudflare allows ${MAX_RULES}`);
+  const patterns = rules.map((r) => r.pattern);
+  const twice = patterns.find((p, i) => patterns.indexOf(p) !== i);
+  if (twice) throw new Error(`_headers has two rules for ${twice}`);
 
-// Independent check: every inline script hash appears in the script-src of the policy.
-export function missingHashes(headers, hashes) {
-  const csp = headers.match(/^\s*Content-Security-Policy:(.*)$/m);
-  if (!csp) return ["(no Content-Security-Policy line)"];
-  const scriptSrc = csp[1].split(";").map((d) => d.trim().split(/\s+/)).find((d) => d[0] === "script-src") ?? [];
-  return [...new Set(hashes)].filter((h) => !scriptSrc.includes(h));
-}
-
-function htmlFiles(dir) {
-  return readdirSync(dir, { recursive: true })
-    .filter((name) => name.endsWith(".html"))
-    .map((name) => join(dir, name));
+  const notFound = pages.find((p) => p.path === "/404");
+  if (!notFound) throw new Error("there is no 404 page");
+  // Any host, and every host that has rules of its own.
+  const hosts = ["any.example", ...patterns.filter((p) => !p.startsWith("/")).map((p) => p.split("/")[2])];
+  for (const host of new Set(hosts)) {
+    for (const { path, hashes } of [...pages, { path: "/no/such/page", hashes: notFound.hashes }]) {
+      const policies = policiesFor(rules, host, path);
+      if (policies.length !== 1) throw new Error(`${host}${path} gets ${policies.length} Content-Security-Policy headers instead of 1`);
+      const scriptSrc = policies[0].split(";").map((d) => d.trim().split(/\s+/)).find((d) => d[0] === "script-src") ?? [];
+      const missing = hashes.filter((h) => !scriptSrc.includes(h));
+      if (missing.length) throw new Error(`the policy of ${host}${path} is missing script hashes: ${missing.join(" ")}`);
+    }
+  }
 }
 
 function main() {
   const out = fileURLToPath(new URL("../out", import.meta.url));
-  const files = htmlFiles(out);
+  const files = readdirSync(out, { recursive: true }).filter((name) => name.endsWith(".html")).sort();
   if (files.length === 0) throw new Error("no HTML files in out/; run next build first");
-  const hashes = files.flatMap((f) => inlineScriptHashes(readFileSync(f, "utf8"), f));
+  const pages = files.map((f) => ({ path: pagePath(f), hashes: inlineScriptHashes(readFileSync(join(out, f), "utf8"), f) }));
   const path = join(out, "_headers");
-  writeFileSync(path, fillHeaders(readFileSync(path, "utf8"), hashes));
-  const missing = missingHashes(readFileSync(path, "utf8"), hashes);
-  if (missing.length) throw new Error(`out/_headers is missing script hashes: ${missing.join(" ")}`);
-  console.log(`csp: ${new Set(hashes).size} inline script hashes from ${files.length} HTML files`);
+  writeFileSync(path, buildHeaders(readFileSync(path, "utf8"), pages));
+  const headers = readFileSync(path, "utf8");
+  checkHeaders(headers, pages);
+  const longest = Math.max(...headers.split("\n").map((l) => l.length));
+  console.log(`csp: policies for ${files.length} HTML files, ${parseRules(headers).length} of ${MAX_RULES} rules, longest line ${longest} of ${MAX_LINE} characters`);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
